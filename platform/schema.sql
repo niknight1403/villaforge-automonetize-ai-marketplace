@@ -17,3 +17,18 @@ CREATE TABLE IF NOT EXISTS villa_events (
  state text NOT NULL,
  occurred_at timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE TABLE IF NOT EXISTS villa_schedules (
+ id uuid PRIMARY KEY,
+ tenant text NOT NULL,
+ objective text NOT NULL,
+ interval_seconds integer NOT NULL CHECK(interval_seconds BETWEEN 60 AND 2592000),
+ remaining integer NOT NULL CHECK(remaining BETWEEN 0 AND 100),
+ next_run timestamptz NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS villa_schedule_due_idx ON villa_schedules(next_run) WHERE remaining > 0;
+CREATE INDEX IF NOT EXISTS villa_queue_idx ON villa_jobs(updated_at,id)
+ WHERE state IN ('queued','planned','built');
+ALTER TABLE villa_events ADD COLUMN IF NOT EXISTS agent_role text;
+ALTER TABLE villa_jobs ADD COLUMN IF NOT EXISTS available_at timestamptz NOT NULL DEFAULT now();
