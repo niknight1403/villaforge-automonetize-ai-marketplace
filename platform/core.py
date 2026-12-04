@@ -59,6 +59,11 @@ class VillaRequest(BaseModel):
     objective: str = Field(min_length=1, max_length=4000)
 
 
+@app.get("/live")
+async def live():
+    return {"status":"ok"}
+
+
 @app.get("/health")
 def health():
     with db() as conn:
