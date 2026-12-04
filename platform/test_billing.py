@@ -57,3 +57,41 @@ def test_live_keys_rejected(monkeypatch):
     with TestClient(app) as client:
         assert client.post("/billing/checkout",json={"tenant":"ci"},headers={
             "Authorization":"Bearer "+os.environ["CONTROL_TOKEN"]}).status_code==503
+
+
+def test_entitlement_freshness(monkeypatch):
+    from datetime import datetime, timezone, timedelta
+    from billing import allowance
+    monkeypatch.setenv("BILLING_TEST_ENABLED","1")
+    monkeypatch.setenv("STRIPE_SECRET_KEY","sk_test_local_fixture")
+    monkeypatch.setenv("STRIPE_PRO_PRICE_ID","price_fixture")
+    now=datetime.now(timezone.utc)
+    row={"price_id":"price_fixture","status":"active","subscription_synced_at":now,
+         "current_period_end":now+timedelta(days=1)}
+    assert allowance(row)==10000
+    assert allowance({**row,"status":"past_due"})==100
+    assert allowance({**row,"status":"canceled"})==100
+    assert allowance({**row,"subscription_synced_at":now-timedelta(minutes=16)})==100
+    assert allowance({**row,"current_period_end":now-timedelta(seconds=1)})==100
+    assert allowance({**row,"price_id":"price_other"})==100
+    assert allowance({**row,"subscription_synced_at":None})==100
+
+
+def test_signed_webhook_deduplication(monkeypatch):
+    from core import db
+    initialize()
+    secret="whsec_"+secrets.token_hex(32)
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET",secret)
+    monkeypatch.setenv("STRIPE_SECRET_KEY","sk_test_local_fixture")
+    monkeypatch.setenv("BILLING_TEST_ENABLED","1")
+    event_id="evt_"+uuid.uuid4().hex
+    raw=json.dumps({"id":event_id,"type":"test.fixture","livemode":False}).encode()
+    timestamp=int(time.time())
+    signature=hmac.new(secret.encode(),str(timestamp).encode()+b"."+raw,hashlib.sha256).hexdigest()
+    header={"Stripe-Signature":f"t={timestamp},v1={signature}"}
+    with TestClient(app) as client:
+        assert client.post("/billing/webhook",content=raw,headers=header).json()=={"received":True}
+        assert client.post("/billing/webhook",content=raw,headers=header).json()=={"received":True,"duplicate":True}
+        assert client.post("/billing/webhook",content=raw+b" ",headers=header).status_code==400
+    with db() as conn:
+        assert conn.execute("SELECT count(*) AS n FROM billing_events WHERE event_id=%s",(event_id,)).fetchone()["n"]==1
