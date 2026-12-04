@@ -2,10 +2,9 @@
 import json
 import secrets
 import subprocess
-import tempfile
 import time
-from pathlib import Path
 import httpx
+from provision_villa import provision
 
 CONTEXT = "kind-automonetize-ci"
 NS = "automonetize-ci"
@@ -70,7 +69,7 @@ def main():
     try:
         p=forward("suite-api",18082)
         forwards.append(p)
-        with httpx.Client(timeout=5,trust_env=False) as client,tempfile.TemporaryDirectory() as tmp:
+        with httpx.Client(timeout=5,trust_env=False) as client:
             base="http://127.0.0.1:18082"
             wait_http(client,base,p)
             headers={"Authorization":"Bearer "+token}
@@ -88,28 +87,9 @@ def main():
                 time.sleep(1)
             else:
                 raise RuntimeError("Kubernetes worker timed out")
-            r=client.get(base+"/villas/"+job+"/artifact",headers=headers)
-            r.raise_for_status()
-            bundle=Path(tmp)/"villa.bundle"
-            bundle.write_bytes(r.content)
-            cmd("git","clone",str(bundle),str(Path(tmp)/"villa"))
-            cmd("docker","build","-t","automonetize-generated:ci",str(Path(tmp)/"villa"))
-            cmd("kind","load","docker-image","automonetize-generated:ci","--name","automonetize-ci")
-            label={"app":"generated-villa"}
-            container={"name":"villa","image":"automonetize-generated:ci","imagePullPolicy":"Never",
-                       "ports":[{"containerPort":8000}],"env":[{"name":"VILLA_TOKEN",
-                        "valueFrom":{"secretKeyRef":{"name":"automonetize-runtime","key":"VILLA_TOKEN"}}}],
-                       "securityContext":{"allowPrivilegeEscalation":False,"readOnlyRootFilesystem":True,
-                                           "capabilities":{"drop":["ALL"]}},
-                       "resources":{"requests":{"cpu":"50m","memory":"64Mi"},
-                                    "limits":{"cpu":"1","memory":"256Mi"}},
-                       "readinessProbe":{"httpGet":{"path":"/health","port":8000}}}
-            apply(resource("Deployment","generated-villa",{"replicas":1,"selector":{"matchLabels":label},
-                "template":{"metadata":{"labels":label},"spec":{"automountServiceAccountToken":False,
-                    "securityContext":{"runAsNonRoot":True,"runAsUser":10001,
-                                       "seccompProfile":{"type":"RuntimeDefault"}},
-                    "containers":[container]}}},"apps/v1"))
-            apply(resource("Service","generated-villa",{"selector":label,"ports":[{"port":8000}]}))
+            result=provision(base=base,token=token,job_id=job,context=CONTEXT,
+                             namespace=NS,release="generated-villa",secret="automonetize-runtime")
+            assert result["git_sha"] == r.json()["git_sha"]
             kube("rollout","status","deployment/generated-villa","--timeout=180s")
             p=forward("generated-villa",18083)
             forwards.append(p)
