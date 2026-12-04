@@ -73,7 +73,11 @@ def step():
                              (builder(job["plan"]),job["id"]))
                 next_state = "built"
             else:
-                sha, bundle = verify_and_package(job["source"])
+                trusted_source = builder(job["plan"])
+                if job["source"] != trusted_source:
+                    conn.execute("UPDATE villa_jobs SET source=%s WHERE id=%s", (trusted_source,job["id"]))
+                    conn.execute("INSERT INTO villa_events(job_id,state,agent_role) VALUES (%s,\'built\',\'trusted-repair\')", (job["id"],))
+                sha, bundle = verify_and_package(trusted_source)
                 conn.execute("UPDATE villa_jobs SET git_sha=%s,git_bundle=%s WHERE id=%s",
                              (sha,bundle,job["id"]))
                 next_state = "verified"
