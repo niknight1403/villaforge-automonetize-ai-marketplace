@@ -84,3 +84,18 @@ CREATE INDEX IF NOT EXISTS billing_sync_due ON billing_accounts(subscription_syn
 
 ALTER TABLE billing_accounts ADD COLUMN IF NOT EXISTS reconcile_after timestamptz NOT NULL DEFAULT now();
 CREATE INDEX IF NOT EXISTS billing_reconcile_due ON billing_accounts(reconcile_after) WHERE checkout_id IS NOT NULL OR stripe_subscription IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS billing_credit_orders (
+ id uuid PRIMARY KEY,
+ tenant text NOT NULL REFERENCES billing_accounts(tenant),
+ stripe_session text UNIQUE,
+ stripe_customer text,
+ price_id text NOT NULL,
+ amount_cents integer NOT NULL CHECK(amount_cents>0),
+ units integer NOT NULL CHECK(units>0),
+ state text NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','credited','review')),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ credited_at timestamptz
+);
+ALTER TABLE billing_accounts ADD COLUMN IF NOT EXISTS credit_units bigint NOT NULL DEFAULT 0 CHECK(credit_units>=0);
+ALTER TABLE billing_usage ADD COLUMN IF NOT EXISTS credit_units integer NOT NULL DEFAULT 0 CHECK(credit_units>=0 AND credit_units<=units);
