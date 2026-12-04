@@ -144,3 +144,53 @@ def test_payg_disabled_without_explicit_opt_in(monkeypatch):
         result=client.post("/billing/payg/checkout",headers={"Authorization":"Bearer "+os.environ["CONTROL_TOKEN"]},
              json={"tenant":"ci","order_id":str(uuid.uuid4())})
         assert result.status_code==503
+
+
+def test_revenue_run_rate_and_coverage(monkeypatch):
+    from datetime import datetime, timezone, timedelta
+    from revenue import aggregate, recurring_metadata
+    monkeypatch.setenv("STRIPE_PRO_PRICE_ID","price_fixture")
+    now=datetime.now(timezone.utc)
+    price={"id":"price_fixture","currency":"usd","unit_amount":12000,"type":"recurring",
+           "billing_scheme":"per_unit","recurring":{"interval":"year","interval_count":1,"usage_type":"licensed"}}
+    sub={"items":{"data":[{"quantity":1,"price":price}],"has_more":False}}
+    assert recurring_metadata(sub)==(12000,"usd","year",1,False)
+    assert recurring_metadata({**sub,"discounts":["fixture"]})[-1] is True
+    assert recurring_metadata({"items":{"data":sub["items"]["data"],"has_more":True}})[0] is None
+    row={"status":"active","price_id":"price_fixture","subscription_synced_at":now,
+         "current_period_end":now+timedelta(days=1),"recurring_amount_cents":12000,
+         "recurring_currency":"usd","recurring_interval":"year","recurring_interval_count":1,
+         "recurring_discounted":False}
+    result=aggregate([row,{**row,"recurring_interval":"month","recurring_amount_cents":2000},
+                      {**row,"status":"trialing"},{**row,"recurring_discounted":True},
+                      {**row,"subscription_synced_at":now-timedelta(hours=1)}],now)
+    assert result["test_gross_mrr_cents"]==3000
+    assert result["test_gross_arr_cents"]==36000
+    assert result["included_active_subscriptions"]==2
+    assert result["excluded_active_subscriptions"]==2
+    assert result["trialing_subscriptions"]==1
+    assert result["coverage_complete"] is False
+    assert aggregate([],now)["test_gross_mrr_cents"]==0
+
+
+def test_revenue_summary_database(monkeypatch):
+    from core import db
+    from datetime import datetime,timezone,timedelta
+    import os
+    initialize()
+    monkeypatch.setenv("CONTROL_TOKEN",secrets.token_hex(32))
+    price="price_"+uuid.uuid4().hex
+    monkeypatch.setenv("STRIPE_PRO_PRICE_ID",price)
+    tenant="revenue-"+uuid.uuid4().hex
+    now=datetime.now(timezone.utc)
+    with db() as conn:
+        # Local test fixture; this is not a Stripe payment or actual revenue.
+        conn.execute("INSERT INTO billing_accounts(tenant,stripe_subscription,status,price_id,subscription_synced_at,current_period_end,recurring_amount_cents,recurring_currency,recurring_interval,recurring_interval_count,recurring_discounted) VALUES (%s,%s,'active',%s,%s,%s,2400,'usd','month',2,false)",
+                     (tenant,"sub_"+uuid.uuid4().hex,price,now,now+timedelta(days=30)))
+    with TestClient(app) as client:
+        assert client.get("/billing/revenue-summary").status_code==401
+        result=client.get("/billing/revenue-summary",headers={"Authorization":"Bearer "+os.environ["CONTROL_TOKEN"]}).json()
+        assert result["test_gross_mrr_cents"]==1200
+        assert result["test_gross_arr_cents"]==14400
+        assert result["live_revenue_cents"] is None
+        assert result["mrr_cents"] is None and result["arr_cents"] is None
