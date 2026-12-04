@@ -12,6 +12,7 @@ from opentelemetry.trace import SpanKind, Status, StatusCode
 from fastapi import APIRouter, Header, HTTPException, Response
 from pydantic import BaseModel, Field
 from billing import allowance, database, operator
+from resilience import admit, finish
 
 router=APIRouter()
 public_router=APIRouter()
@@ -71,10 +72,11 @@ def reserve(job_id,authorization):
         from payg import extra_units
         extra=extra_units(account,used,allowance(account),1)
         enforce_rate_limit(conn,tenant)
+        epoch=admit(conn,job_id)
         if extra:
             conn.execute("UPDATE billing_accounts SET credit_units=credit_units-%s WHERE tenant=%s",(extra,tenant))
         request_id=uuid.uuid4()
-        conn.execute("INSERT INTO billing_usage(tenant,request_id,units,source,outcome,job_id,credit_units) VALUES (%s,%s,1,'inference','reserved',%s,%s)",(tenant,request_id,job_id,extra))
+        conn.execute("INSERT INTO billing_usage(tenant,request_id,units,source,outcome,job_id,credit_units,circuit_epoch) VALUES (%s,%s,1,'inference','reserved',%s,%s,%s)",(tenant,request_id,job_id,extra,epoch))
     return tenant,request_id,url,token
 
 @public_router.post("/gateway/villas/{job_id}/generate")
@@ -98,7 +100,9 @@ def generate(job_id:uuid.UUID,body:Input,authorization:str|None=Header(default=N
         raise HTTPException(502,"Villa inference failed") from None
     finally:
         with database() as conn:
-            conn.execute("UPDATE billing_usage SET outcome=%s WHERE tenant=%s AND request_id=%s",(outcome,tenant,rid))
+            row=conn.execute("UPDATE billing_usage SET outcome=%s WHERE tenant=%s AND request_id=%s AND outcome='reserved' RETURNING circuit_epoch",(outcome,tenant,rid)).fetchone()
+            if row and row["circuit_epoch"] is not None:
+                finish(conn,job_id,row["circuit_epoch"],outcome=="succeeded")
 
 
 def enforce_rate_limit(conn,tenant):
