@@ -119,3 +119,5 @@ CREATE TABLE IF NOT EXISTS operating_cost_entries (
  UNIQUE(category,source_reference)
 );
 CREATE INDEX IF NOT EXISTS operating_cost_month ON operating_cost_entries(incurred_on);
+
+CREATE INDEX IF NOT EXISTS billing_inference_rate ON billing_usage(tenant,created_at) WHERE source='inference';
