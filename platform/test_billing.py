@@ -95,3 +95,52 @@ def test_signed_webhook_deduplication(monkeypatch):
         assert client.post("/billing/webhook",content=raw+b" ",headers=header).status_code==400
     with db() as conn:
         assert conn.execute("SELECT count(*) AS n FROM billing_events WHERE event_id=%s",(event_id,)).fetchone()["n"]==1
+
+
+def test_payg_atomic_spending_and_freeze(monkeypatch):
+    from core import db
+    from payg import flag_charge
+    import os
+    initialize()
+    monkeypatch.setenv("CONTROL_TOKEN",secrets.token_hex(32))
+    monkeypatch.setenv("BILLING_TEST_ENABLED","1")
+    monkeypatch.setenv("PAYG_TEST_ENABLED","1")
+    monkeypatch.setenv("STRIPE_SECRET_KEY","sk_test_local_fixture")
+    headers={"Authorization":"Bearer "+os.environ["CONTROL_TOKEN"]}
+    tenant="payg-"+uuid.uuid4().hex
+    charge="ch_"+uuid.uuid4().hex
+    order=uuid.uuid4()
+    # Explicit database fixture for atomic spending, not a Stripe payment.
+    with db() as conn:
+        conn.execute("INSERT INTO billing_accounts(tenant,credit_units) VALUES (%s,10)",(tenant,))
+        conn.execute("INSERT INTO billing_credit_orders(id,tenant,price_id,amount_cents,units,state,stripe_charge) VALUES (%s,%s,'price_fixture',100,10,'credited',%s)",(order,tenant,charge))
+    with TestClient(app) as client:
+        def spend(units, rid=None):
+            return client.post("/billing/usage",headers=headers,json={
+                "tenant":tenant,"units":units,"request_id":str(rid or uuid.uuid4())})
+        rid=uuid.uuid4()
+        assert spend(105,rid).json()["credit_units_used"]==5
+        assert spend(105,rid).json()["duplicate"]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            codes=list(pool.map(lambda _:spend(3).status_code,range(4)))
+        assert sorted(codes)==[200,402,402,402]
+        assert client.get("/billing/accounts/"+tenant,headers=headers).json()["credit_units"]==2
+        with db() as conn:
+            flag_charge(conn,charge)
+        assert spend(1).status_code==402
+        assert client.get("/billing/accounts/"+tenant,headers=headers).json()["credits_frozen"]
+        result=client.get("/billing/revenue-summary",headers=headers).json()
+        assert result["test_mode"] is True and result["live_revenue_cents"] is None
+        assert result["review_orders"]>=1
+
+
+def test_payg_disabled_without_explicit_opt_in(monkeypatch):
+    import os
+    monkeypatch.setenv("CONTROL_TOKEN",secrets.token_hex(32))
+    monkeypatch.delenv("PAYG_TEST_ENABLED",raising=False)
+    monkeypatch.setenv("BILLING_TEST_ENABLED","1")
+    monkeypatch.setenv("STRIPE_SECRET_KEY","sk_test_local_fixture")
+    with TestClient(app) as client:
+        result=client.post("/billing/payg/checkout",headers={"Authorization":"Bearer "+os.environ["CONTROL_TOKEN"]},
+             json={"tenant":"ci","order_id":str(uuid.uuid4())})
+        assert result.status_code==503
