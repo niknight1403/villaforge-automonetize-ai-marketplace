@@ -4,3 +4,4 @@ psycopg[binary]==3.2.9
 httpx==0.28.1
 pytest==8.3.5
 prometheus-client==0.22.1
+PyJWT[crypto]==2.10.1
