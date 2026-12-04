@@ -25,6 +25,9 @@ def tick():
         return True
 
 if __name__ == "__main__":
+    from heartbeat import beat
     while True:
-        if not tick():
+        worked=tick()
+        beat()
+        if not worked:
             time.sleep(1)
