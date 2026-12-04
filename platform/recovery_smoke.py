@@ -1,5 +1,6 @@
 """Disposable PostgreSQL recovery drill: real API data, artifact, ledger, and RLS."""
 import os
+import fcntl
 import secrets
 import subprocess
 import tempfile
@@ -15,6 +16,7 @@ from core import app, db, initialize
 from worker import step
 from database_recovery import backup, restore
 from encrypted_recovery import encrypted_backup, encrypted_restore
+from backup_schedule import run_once, verify_backup, MANAGED
 
 def main():
     source=os.environ["DATABASE_URL"]
@@ -72,6 +74,40 @@ def main():
                     encrypted_backup(encrypted,recipients)
                     assert encrypted.stat().st_mode & 0o777==0o600
                     assert encrypted.read_bytes().startswith(b"age-encryption.org/v1")
+                    scheduled=Path(tmp)/"scheduled"
+                    scheduled.mkdir(mode=0o700)
+                    unrelated=scheduled/"operator-note.txt"
+                    unrelated.write_text("not managed by scheduler")
+                    first=run_once(scheduled,recipients,keep=2)
+                    assert first["status"]=="created" and first["pruned"]==0
+                    assert run_once(scheduled,recipients)["status"]=="not_due"
+                    with (scheduled/".backup.lock").open("rb") as lock:
+                        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                        assert run_once(scheduled,recipients,force=True)["status"]=="busy"
+                    second=run_once(scheduled,recipients,keep=2,force=True)
+                    third=run_once(scheduled,recipients,keep=2,force=True)
+                    assert second["pruned"]==third["pruned"]==0
+                    assert len([p for p in scheduled.iterdir() if MANAGED.fullmatch(p.name)])==3
+                    fourth=run_once(scheduled,recipients,keep=2,prune=True,force=True)
+                    assert fourth["status"]=="created" and fourth["pruned"]==2
+                    remaining=[p for p in scheduled.iterdir() if MANAGED.fullmatch(p.name)]
+                    assert len(remaining)==2 and unrelated.read_text()=="not managed by scheduler"
+                    assert not (scheduled/first["archive"]).exists()
+                    assert not (scheduled/second["archive"]).exists()
+                    scheduled_archive=scheduled/fourth["archive"]
+                    assert scheduled_archive.is_file()
+                    damaged=scheduled/third["archive"]
+                    with damaged.open("ab") as stream:
+                        stream.write(b"tamper")
+                    try:
+                        run_once(scheduled,recipients,keep=2,prune=True,force=True)
+                    except ValueError:
+                        pass
+                    else:
+                        raise AssertionError("Corrupt managed backup did not block retention")
+                    assert damaged.exists() and scheduled_archive.exists()
+                    assert len([p for p in scheduled.iterdir() if MANAGED.fullmatch(p.name)])==2
+                    verify_backup(scheduled_archive.parent)
                     meta=backup(archive)
                     assert meta["bytes"]>0
                     assert archive.stat().st_mode & 0o777==0o600
@@ -97,7 +133,7 @@ def main():
                         pass
                     else:
                         raise AssertionError('Wrong identity accepted')
-                    encrypted_restore(encrypted,identity)
+                    encrypted_restore(scheduled_archive,identity)
                     try:
                         restore(archive)
                     except ValueError:
@@ -126,6 +162,7 @@ def main():
                 assert subprocess.check_output(["git","-C",str(clone),"rev-parse","HEAD"],text=True).strip()==original["git_sha"]
         print("REAL_POSTGRES_BACKUP_RESTORE_GATE=PASS")
         print("REAL_AGE_ENCRYPTED_RECOVERY_GATE=PASS")
+        print("REAL_ENCRYPTED_BACKUP_SCHEDULE_GATE=PASS")
     finally:
         with psycopg.connect(source,autocommit=True) as conn:
             conn.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(target)))
