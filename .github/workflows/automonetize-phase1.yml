@@ -139,6 +139,8 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements.txt pip-audit==2.9.0
       - run: bash security_gate.sh
+        env:
+          AMS_RETAIN_ARCHIVES: ${{ vars.AMS_RETAIN_ARCHIVES == '1' && github.event_name == 'push' && '1' || '0' }}
       - uses: actions/upload-artifact@v4
         with:
           name: security-evidence-${{ github.sha }}-${{ github.run_attempt }}
@@ -163,6 +165,7 @@ jobs:
       - run: bash security_gate.sh
         env:
           AMS_BUILD_ARCH: arm64
+          AMS_RETAIN_ARCHIVES: ${{ vars.AMS_RETAIN_ARCHIVES == '1' && github.event_name == 'push' && '1' || '0' }}
       - uses: actions/upload-artifact@v4
         with:
           name: security-arm64-evidence-${{ github.sha }}-${{ github.run_attempt }}
@@ -197,8 +200,11 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
           TESTED_SHA: ${{ github.sha }}
           SOURCE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          RETAIN_ARCHIVES: ${{ vars.AMS_RETAIN_ARCHIVES == '1' && github.event_name == 'push' && '1' || '0' }}
         run: |
-          python platform/release_evidence.py --evidence candidate-evidence/amd64 --arm-evidence candidate-evidence/arm64 \
+          archive_args=()
+          if [ "$RETAIN_ARCHIVES" = "1" ]; then archive_args+=(--require-archives); fi
+          python platform/release_evidence.py "${archive_args[@]}" --evidence candidate-evidence/amd64 --arm-evidence candidate-evidence/arm64 \
             --results "$(python -c 'import json,os; print(json.dumps({k:v["result"] for k,v in json.loads(os.environ["RESULTS"]).items()}))')" \
             --sha "$TESTED_SHA" --head "$SOURCE_HEAD" --run-id "$GITHUB_RUN_ID" \
             --run-attempt "$GITHUB_RUN_ATTEMPT" --event "$GITHUB_EVENT_NAME" \
@@ -206,6 +212,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: release-candidate-${{ github.sha }}-${{ github.run_attempt }}
-          path: candidate-evidence/
+          path: |
+            candidate-evidence/
+            !candidate-evidence/**/archives/**
           if-no-files-found: error
           retention-days: 7
