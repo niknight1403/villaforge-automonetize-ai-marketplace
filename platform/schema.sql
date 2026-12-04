@@ -32,3 +32,12 @@ CREATE INDEX IF NOT EXISTS villa_queue_idx ON villa_jobs(updated_at,id)
  WHERE state IN ('queued','planned','built');
 ALTER TABLE villa_events ADD COLUMN IF NOT EXISTS agent_role text;
 ALTER TABLE villa_jobs ADD COLUMN IF NOT EXISTS available_at timestamptz NOT NULL DEFAULT now();
+
+CREATE TABLE IF NOT EXISTS villa_pricing_proposals (
+ job_id uuid NOT NULL REFERENCES villa_jobs(id),
+ observation_id uuid NOT NULL,
+ observation jsonb NOT NULL,
+ proposal jsonb NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(job_id,observation_id)
+);
