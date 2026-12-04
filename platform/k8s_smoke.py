@@ -135,6 +135,54 @@ def main():
             assert client.post(base+"/generate",json={"text":"hello"},
                 headers={"Authorization":"Bearer "+villa_token}).status_code==503
             print("KUBERNETES_REAL_ROLLBACK_GATE=PASS")
+            # Exercise controller-managed replacement in the disposable cluster.
+            # Do not use any privileged agent, cluster token, or forced deletion.
+            p.terminate()
+            p.wait(timeout=10)
+            forwards.remove(p)
+            def pods(selector):
+                data=kube("get","pods","-l",selector,"-o","json",capture_output=True,text=True)
+                return json.loads(data.stdout)["items"]
+            def replace_pod(selector,deployment):
+                old=pods(selector)
+                victim=next(x for x in old if not x["metadata"].get("deletionTimestamp"))
+                uid=victim["metadata"]["uid"]
+                kube("delete","pod",victim["metadata"]["name"],"--wait=true","--timeout=90s")
+                kube("rollout","status","deployment/"+deployment,"--timeout=180s")
+                for _ in range(90):
+                    current=pods(selector)
+                    if any(x["metadata"]["uid"] not in {y["metadata"]["uid"] for y in old}
+                           and any(c["type"]=="Ready" and c["status"]=="True" for c in x.get("status",{}).get("conditions",[]))
+                           for x in current):
+                        assert all(x["metadata"]["uid"]!=uid for x in current)
+                        return
+                    time.sleep(2)
+                raise RuntimeError("Controller did not replace ready pod")
+            replace_pod("app.kubernetes.io/instance=generated-villa","generated-villa")
+            p=forward("generated-villa",18083)
+            forwards.append(p)
+            wait_http(client,base,p)
+            assert client.post(base+"/generate",json={"text":"hello"}).status_code==401
+            assert client.post(base+"/generate",json={"text":"hello"},
+                headers={"Authorization":"Bearer "+villa_token}).status_code==503
+            replace_pod("app.kubernetes.io/instance=suite,app.kubernetes.io/component=worker","suite-worker")
+            # Reopen the API forward in case its selected pod was replaced later.
+            control="http://127.0.0.1:18082"
+            assert client.get(control+"/villas/"+job,headers=headers).json()["state"]=="verified"
+            created=client.post(control+"/villas",headers=headers,json={
+                "tenant":"ci","name":"kubernetes-after-recovery","objective":"Summarize text"})
+            created.raise_for_status()
+            recovered=created.json()["id"]
+            for _ in range(90):
+                status=client.get(control+"/villas/"+recovered,headers=headers)
+                status.raise_for_status()
+                if status.json()["state"]=="verified":
+                    break
+                assert status.json()["state"]!="failed"
+                time.sleep(1)
+            else:
+                raise RuntimeError("Post-recovery worker failed to verify new job")
+            print("KUBERNETES_CONTROLLER_SELF_HEAL_GATE=PASS")
     finally:
         for p in forwards:
             p.terminate()
