@@ -48,7 +48,7 @@ services:
     command: ["-config.file=/etc/loki/local.yaml"]
     volumes:
       - ./monitoring/loki.yaml:/etc/loki/local.yaml:ro
-      - loki-data:/loki
+    tmpfs: ["/loki:uid=10001,gid=10001,mode=0700,size=256m"]
     cpus: 0.5
     mem_limit: 512m
     security_opt: ["no-new-privileges:true"]
@@ -59,12 +59,10 @@ services:
     command: ["-config.file=/etc/tempo/local.yaml"]
     volumes:
       - ./monitoring/tempo.yaml:/etc/tempo/local.yaml:ro
-      - tempo-data:/tmp/tempo
+    tmpfs: ["/tmp/tempo:uid=10001,gid=10001,mode=0700,size=256m"]
     cpus: 0.5
     mem_limit: 512m
     security_opt: ["no-new-privileges:true"]
 volumes:
-  loki-data:
-  tempo-data:
   prometheus-data:
   grafana-data:
