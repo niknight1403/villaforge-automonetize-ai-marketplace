@@ -34,3 +34,44 @@ def test_real_postgres_villa_pipeline(tmp_path):
         bundle.write_bytes(result.content)
         subprocess.run(["git","clone",str(bundle),str(tmp_path / "clone")], check=True)
         assert (tmp_path / "clone" / "service.py").is_file()
+
+
+def test_scheduler_atomic_and_cancel(monkeypatch):
+    from datetime import datetime, timezone
+    from concurrent.futures import ThreadPoolExecutor
+    from scheduler import tick
+    from core import db
+    initialize()
+    monkeypatch.setenv("CONTROL_TOKEN", secrets.token_hex(32))
+    headers = {"Authorization":"Bearer "+os.environ["CONTROL_TOKEN"]}
+    tenant = "sched-"+uuid.uuid4().hex
+    with TestClient(app) as client:
+        body = {"tenant":tenant,"objective":"Summarize text","interval_seconds":60,
+                "runs":2,"start_at":datetime.now(timezone.utc).isoformat()}
+        assert client.post("/schedules",json=body).status_code == 401
+        r = client.post("/schedules",json=body,headers=headers)
+        assert r.status_code == 201
+        sid = r.json()["id"]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            outcomes = list(pool.map(lambda _:tick(),range(4)))
+        assert sum(outcomes)==1
+        assert client.get("/schedules/"+sid,headers=headers).json()["remaining"]==1
+        with db() as conn:
+            jobs = conn.execute("SELECT id FROM villa_jobs WHERE tenant=%s",(tenant,)).fetchall()
+        assert len(jobs)==1
+        for _ in range(3):
+            assert step()
+        event = client.get("/villas/"+str(jobs[0]["id"])+"/events",headers=headers).json()
+        assert [x["agent_role"] for x in event]==["scheduler","planner-architect","builder","qa-verifier"]
+        assert client.delete("/schedules/"+sid,headers=headers).status_code==204
+        assert client.get("/schedules/"+sid,headers=headers).json()["remaining"]==0
+        assert not tick()
+
+
+def test_live_planner_fails_closed(monkeypatch):
+    import pytest
+    from swarm import planner, PlanningError
+    monkeypatch.setenv("SWARM_PLANNER_MODE","live")
+    monkeypatch.delenv("APPROVED_LLM_URL",raising=False)
+    with pytest.raises(PlanningError):
+        planner({"name":"test","objective":"hello"})
