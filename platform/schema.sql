@@ -81,3 +81,6 @@ ALTER TABLE billing_accounts ADD COLUMN IF NOT EXISTS subscription_synced_at tim
 ALTER TABLE billing_accounts ADD COLUMN IF NOT EXISTS cancel_at_period_end boolean NOT NULL DEFAULT false;
 ALTER TABLE billing_accounts ADD COLUMN IF NOT EXISTS current_period_end timestamptz;
 CREATE INDEX IF NOT EXISTS billing_sync_due ON billing_accounts(subscription_synced_at) WHERE stripe_subscription IS NOT NULL;
+
+ALTER TABLE billing_accounts ADD COLUMN IF NOT EXISTS reconcile_after timestamptz NOT NULL DEFAULT now();
+CREATE INDEX IF NOT EXISTS billing_reconcile_due ON billing_accounts(reconcile_after) WHERE checkout_id IS NOT NULL OR stripe_subscription IS NOT NULL;
