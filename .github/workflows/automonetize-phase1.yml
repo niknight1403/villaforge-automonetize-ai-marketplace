@@ -125,3 +125,17 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y postgresql-client-16
       - run: pip install -r requirements.txt
       - run: python recovery_smoke.py
+      - run: python load_smoke.py
+  security-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: platform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt pip-audit==2.9.0
+      - run: bash security_gate.sh
