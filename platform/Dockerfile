@@ -1,6 +1,6 @@
-FROM python:3.12-slim
-RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/* \
-    && groupadd -g 10001 app && useradd -u 10001 -g app -m app
+FROM python:3.12.16-alpine3.24
+RUN apk upgrade --no-cache && apk add --no-cache git \
+    && addgroup -g 10001 app && adduser -D -u 10001 -G app app
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
