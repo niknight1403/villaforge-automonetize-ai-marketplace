@@ -1,0 +1,114 @@
+"""Real HTTP and Docker smoke; optional explicitly approved live LLM gate."""
+import os
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from pathlib import Path
+
+import httpx
+from core import initialize
+
+def run(*args, **kwargs):
+    return subprocess.run(args, check=True, timeout=180, **kwargs)
+
+def wait_health(client, url, process=None):
+    for _ in range(60):
+        if process is not None and process.poll() is not None:
+            raise RuntimeError("Backend exited before readiness")
+        try:
+            if client.get(url + "/health").json() == {"status": "ok"}:
+                return
+        except (httpx.HTTPError, ValueError):
+            pass
+        time.sleep(1)
+    raise RuntimeError("Readiness timeout")
+
+def main():
+    live = os.getenv("RUN_LIVE_LLM") == "1"
+    config = ["APPROVED_LLM_URL", "APPROVED_LLM_KEY", "APPROVED_LLM_MODEL"]
+    if live and not all(os.getenv(k) for k in config):
+        raise RuntimeError("Approved LLM configuration required for live gate")
+    initialize()
+    control_token = secrets.token_hex(32)
+    villa_token = secrets.token_hex(32)
+    env = dict(os.environ, CONTROL_TOKEN=control_token)
+    for k in config:
+        env.pop(k, None)
+    uid = uuid.uuid4().hex[:12]
+    image = "automonetize-villa:" + uid
+    container = "automonetize-villa-" + uid
+    api = subprocess.Popen([sys.executable, "-m", "uvicorn", "core:app",
+                            "--host", "127.0.0.1", "--port", "18081"], env=env)
+    worker = subprocess.Popen([sys.executable, "worker.py"], env=env)
+    try:
+        with httpx.Client(timeout=5, trust_env=False) as client, tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = "http://127.0.0.1:18081"
+            wait_health(client, base, api)
+            headers = {"Authorization": "Bearer " + control_token}
+            r = client.post(base + "/villas", headers=headers, json={
+                "tenant": "ci", "name": "network-" + uid,
+                "objective": "Respond to the user concisely."})
+            r.raise_for_status()
+            job = r.json()["id"]
+            for _ in range(60):
+                r = client.get(base + "/villas/" + job, headers=headers)
+                r.raise_for_status()
+                if r.json()["state"] == "verified":
+                    break
+                if r.json()["state"] == "failed" or worker.poll() is not None:
+                    raise RuntimeError("Villa build failed")
+                time.sleep(1)
+            else:
+                raise RuntimeError("Villa queue timed out")
+            r = client.get(base + "/villas/" + job + "/artifact", headers=headers)
+            r.raise_for_status()
+            bundle = root / "villa.bundle"
+            bundle.write_bytes(r.content)
+            run("git", "clone", str(bundle), str(root / "villa"))
+            run("docker", "build", "-t", image, str(root / "villa"))
+            docker_env = dict(os.environ, VILLA_TOKEN=villa_token)
+            flags = ["-e", "VILLA_TOKEN"]
+            for key in config:
+                if live:
+                    flags.extend(["-e", key])
+                else:
+                    docker_env.pop(key, None)
+            run("docker", "run", "-d", "--name", container, "--read-only",
+                "--tmpfs", "/tmp", "--cap-drop", "ALL",
+                "--security-opt", "no-new-privileges", "--cpus", "1",
+                "--memory", "256m", "--pids-limit", "64", "-p", "127.0.0.1::8000",
+                *flags, image, env=docker_env)
+            binding = subprocess.check_output(["docker", "port", container, "8000/tcp"],
+                                              text=True, timeout=10).strip()
+            villa = "http://" + binding
+            wait_health(client, villa)
+            assert client.get(villa + "/openapi.json").status_code == 200
+            assert client.post(villa + "/generate", json={"text":"hello"}).status_code == 401
+            with httpx.Client(timeout=40, trust_env=False) as llm:
+                response = llm.post(villa + "/generate", json={"text": "Say hello."},
+                     headers={"Authorization": "Bearer " + villa_token})
+                if live:
+                    response.raise_for_status()
+                    assert response.json()["output"].strip()
+                    print("LIVE_LLM_GATE=PASS")
+                else:
+                    assert response.status_code == 503
+                    print("LIVE_LLM_GATE=NOT_RUN; missing-route failure verified")
+            print("REAL_HTTP_DOCKER_GATE=PASS")
+    finally:
+        subprocess.run(["docker", "rm", "-f", container], capture_output=True, timeout=15)
+        subprocess.run(["docker", "image", "rm", image], capture_output=True, timeout=15)
+        for process in (api, worker):
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+if __name__ == "__main__":
+    main()
