@@ -140,8 +140,38 @@ def main():
                     row=conn.execute("SELECT source,outcome,units FROM billing_usage WHERE tenant=%s AND request_id=%s",(tenant,rid)).fetchone()
                     assert row=={"source":"inference","outcome":"succeeded","units":1}
                 assert client.post(path,headers=auth,json={"text":"hello"}).status_code==429
+                fill_units=99
+                if local:
+                    gateway.terminate()
+                    gateway.wait(timeout=10)
+                    gateway_env.update(GATEWAY_REQUESTS_PER_MINUTE="30",
+                                       GATEWAY_BREAKER_FAILURES="2",GATEWAY_BREAKER_COOLDOWN_SECONDS="10")
+                    gateway=subprocess.Popen([sys.executable,"-m","uvicorn","public_gateway:app",
+                        "--host","127.0.0.1","--port","18084"],env=gateway_env)
+                    wait_health(client,gbase,gateway)
+                    run("docker","stop","-t","2",container)
+                    for _ in range(2):
+                        assert client.post(path,headers=auth,json={"text":"hello"}).status_code==502
+                    rejected=client.post(path,headers=auth,json={"text":"hello"})
+                    assert rejected.status_code==503 and int(rejected.headers["Retry-After"])>0
+                    with db() as conn:
+                        assert conn.execute("SELECT state FROM villa_circuit_breakers WHERE job_id=%s",(job,)).fetchone()["state"]=="open"
+                        assert conn.execute("SELECT count(*) AS n FROM billing_usage WHERE tenant=%s",(tenant,)).fetchone()["n"]==3
+                    run("docker","start",container)
+                    wait_health(client,villa)
+                    time.sleep(11)
+                    with httpx.Client(timeout=110,trust_env=False) as g:
+                        recovered=g.post(path,headers=auth,json={"text":"Say hello."})
+                        recovered.raise_for_status()
+                        assert recovered.json()["output"].strip()
+                    with db() as conn:
+                        state=conn.execute("SELECT state,failures FROM villa_circuit_breakers WHERE job_id=%s",(job,)).fetchone()
+                        assert state=={"state":"closed","failures":0}
+                        assert conn.execute("SELECT count(*) AS n FROM billing_usage WHERE tenant=%s",(tenant,)).fetchone()["n"]==4
+                    fill_units=96
+                    print("REAL_CONTAINER_OUTAGE_CIRCUIT_RECOVERY_GATE=PASS")
                 resp=client.post(base+"/billing/usage",headers=headers,json={
-                    "tenant":tenant,"units":99,"request_id":str(uuid.uuid4())})
+                    "tenant":tenant,"units":fill_units,"request_id":str(uuid.uuid4())})
                 resp.raise_for_status()
                 assert client.post(path,headers=auth,json={"text":"hello"}).status_code==402
                 assert client.delete(base+"/villas/"+job+"/api-keys/"+key["id"],headers=headers).status_code==204
