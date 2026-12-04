@@ -1,5 +1,6 @@
 """Single-target inference gateway. Runtime routing is operator configuration, never user input."""
 import hashlib
+import json
 import os
 import secrets
 import uuid
@@ -11,6 +12,7 @@ from pydantic import BaseModel, Field
 from billing import allowance, database, operator
 
 router=APIRouter()
+public_router=APIRouter()
 
 class Input(BaseModel):
     text: str=Field(min_length=1,max_length=16000)
@@ -30,7 +32,8 @@ def issue(job_id:uuid.UUID,authorization:str|None=Header(default=None)):
         if row["state"]!="verified":
             raise HTTPException(409,"Villa not verified")
         conn.execute("INSERT INTO villa_api_keys(id,job_id,key_hash) VALUES (%s,%s,%s)",(kid,job_id,digest(key)))
-    return {"id":kid,"api_key":key,"job_id":job_id}
+    response=Response(content=json.dumps({"id":str(kid),"api_key":key,"job_id":str(job_id)}),status_code=201,media_type="application/json",headers={"Cache-Control":"no-store"})
+    return response
 
 @router.delete("/villas/{job_id}/api-keys/{key_id}",status_code=204)
 def revoke(job_id:uuid.UUID,key_id:uuid.UUID,authorization:str|None=Header(default=None)):
@@ -65,13 +68,14 @@ def reserve(job_id,authorization):
         used=conn.execute("SELECT COALESCE(sum(units),0) AS total FROM billing_usage WHERE tenant=%s AND created_at>=date_trunc('month',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'",(tenant,)).fetchone()["total"]
         from payg import extra_units
         extra=extra_units(account,used,allowance(account),1)
+        enforce_rate_limit(conn,tenant)
         if extra:
             conn.execute("UPDATE billing_accounts SET credit_units=credit_units-%s WHERE tenant=%s",(extra,tenant))
         request_id=uuid.uuid4()
         conn.execute("INSERT INTO billing_usage(tenant,request_id,units,source,outcome,job_id,credit_units) VALUES (%s,%s,1,'inference','reserved',%s,%s)",(tenant,request_id,job_id,extra))
     return tenant,request_id,url,token
 
-@router.post("/gateway/villas/{job_id}/generate")
+@public_router.post("/gateway/villas/{job_id}/generate")
 def generate(job_id:uuid.UUID,body:Input,authorization:str|None=Header(default=None)):
     tenant,rid,url,token=reserve(job_id,authorization)
     outcome="failed"
@@ -89,3 +93,16 @@ def generate(job_id:uuid.UUID,body:Input,authorization:str|None=Header(default=N
     finally:
         with database() as conn:
             conn.execute("UPDATE billing_usage SET outcome=%s WHERE tenant=%s AND request_id=%s",(outcome,tenant,rid))
+
+
+def enforce_rate_limit(conn,tenant):
+    """Called under the billing account row lock; shared across API replicas."""
+    try:
+        limit=int(os.getenv("GATEWAY_REQUESTS_PER_MINUTE","30"))
+    except ValueError:
+        raise HTTPException(503,"Invalid rate-limit configuration") from None
+    if not 1<=limit<=600:
+        raise HTTPException(503,"Invalid rate-limit configuration")
+    count=conn.execute("SELECT count(*) AS n FROM billing_usage WHERE tenant=%s AND source='inference' AND created_at>=clock_timestamp()-interval '60 seconds'",(tenant,)).fetchone()["n"]
+    if count>=limit:
+        raise HTTPException(429,"Inference rate limit exceeded",headers={"Retry-After":"60"})
