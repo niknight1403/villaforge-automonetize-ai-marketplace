@@ -96,6 +96,9 @@ def step():
 
 
 if __name__ == "__main__":
+    from heartbeat import beat
     while True:
-        if not step():
+        worked=step()
+        beat()
+        if not worked:
             time.sleep(1)
