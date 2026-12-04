@@ -76,3 +76,8 @@ CREATE TABLE IF NOT EXISTS villa_api_keys (
 ALTER TABLE billing_usage ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'operator';
 ALTER TABLE billing_usage ADD COLUMN IF NOT EXISTS outcome text NOT NULL DEFAULT 'reserved';
 ALTER TABLE billing_usage ADD COLUMN IF NOT EXISTS job_id uuid REFERENCES villa_jobs(id);
+
+ALTER TABLE billing_accounts ADD COLUMN IF NOT EXISTS subscription_synced_at timestamptz;
+ALTER TABLE billing_accounts ADD COLUMN IF NOT EXISTS cancel_at_period_end boolean NOT NULL DEFAULT false;
+ALTER TABLE billing_accounts ADD COLUMN IF NOT EXISTS current_period_end timestamptz;
+CREATE INDEX IF NOT EXISTS billing_sync_due ON billing_accounts(subscription_synced_at) WHERE stripe_subscription IS NOT NULL;
