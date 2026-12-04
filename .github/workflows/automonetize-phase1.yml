@@ -14,7 +14,7 @@ permissions:
 jobs:
   integration:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:16
@@ -45,6 +45,22 @@ jobs:
       - run: docker build -t automonetize-phase1 .
       - run: test "$(docker run --rm automonetize-phase1 id -u)" = 10001
       - run: python smoke_deployment.py
+      - name: Real local model planner and inference
+        env:
+          RUN_LIVE_LLM: "1"
+          ALLOW_LOCAL_LLM: "1"
+          APPROVED_LLM_URL: http://127.0.0.1:11434/v1/chat/completions
+          APPROVED_LLM_MODEL: qwen2.5:1.5b
+        run: |
+          docker run -d --name ollama-ci -p 127.0.0.1:11434:11434 -e OLLAMA_NO_CLOUD=1 ollama/ollama:0.11.10
+          trap 'docker rm -f ollama-ci' EXIT
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:11434/api/tags >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:11434/api/tags >/dev/null
+          docker exec ollama-ci ollama pull "$APPROVED_LLM_MODEL"
+          python smoke_deployment.py
   kubernetes:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
