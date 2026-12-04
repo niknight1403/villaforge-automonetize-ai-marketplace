@@ -103,7 +103,7 @@ def settle(conn,order_id,session_id):
     if intent.get("status")!="succeeded" or charge.get("paid") is not True or charge.get("disputed") or charge.get("amount_refunded")!=0 or charge.get("amount")!=order["amount_cents"] or charge.get("currency")!="usd":
         raise HTTPException(409,"Payment not eligible for credit")
     conn.execute("UPDATE billing_accounts SET credit_units=credit_units+%s WHERE tenant=%s",(order["units"],order["tenant"]))
-    conn.execute("UPDATE billing_credit_orders SET state='credited',credited_at=now() WHERE id=%s",(order_id,))
+    conn.execute("UPDATE billing_credit_orders SET state='credited',credited_at=now(),stripe_charge=%s WHERE id=%s",(charge_id,order_id))
     return {"credited":True,"units":order["units"]}
 
 @router.post("/payg/{order_id}/reconcile")
@@ -119,6 +119,30 @@ def reconcile(order_id:UUID,authorization:str|None=Header(default=None)):
 def extra_units(account,used,limit,units):
     extra=max(0,units-max(0,limit-used))
     if extra:
-        if os.getenv("PAYG_TEST_ENABLED")!="1" or os.getenv("BILLING_TEST_ENABLED")!="1" or not os.getenv("STRIPE_SECRET_KEY","").startswith(("sk_test_","rk_test_")) or account["credit_units"]<extra:
+        if os.getenv("PAYG_TEST_ENABLED")!="1" or os.getenv("BILLING_TEST_ENABLED")!="1" or not os.getenv("STRIPE_SECRET_KEY","").startswith(("sk_test_","rk_test_")) or account.get("credits_frozen") or account["credit_units"]<extra:
             raise HTTPException(402,"Monthly quota exhausted")
     return extra
+
+
+def flag_charge(conn,charge_id):
+    charge_id=stripe_id(charge_id,"ch_")
+    order=conn.execute("SELECT id,tenant FROM billing_credit_orders WHERE stripe_charge=%s",(charge_id,)).fetchone()
+    if not order:
+        return
+    conn.execute("SELECT tenant FROM billing_accounts WHERE tenant=%s FOR UPDATE",(order["tenant"],))
+    conn.execute("UPDATE billing_accounts SET credits_frozen=true WHERE tenant=%s",(order["tenant"],))
+    conn.execute("UPDATE billing_credit_orders SET state='review' WHERE id=%s",(order["id"],))
+
+@router.get("/revenue-summary")
+def revenue(authorization:str|None=Header(default=None)):
+    operator(authorization)
+    with database() as conn:
+        orders=conn.execute("SELECT count(*) FILTER(WHERE state='credited') AS credited_orders, "
+            "COALESCE(sum(amount_cents) FILTER(WHERE state='credited'),0) AS credited_test_payment_cents, "
+            "count(*) FILTER(WHERE state='review') AS review_orders FROM billing_credit_orders").fetchone()
+        usage=conn.execute("SELECT COALESCE(sum(units),0) AS request_units, "
+            "COALESCE(sum(credit_units),0) AS consumed_credit_units, "
+            "count(*) FILTER(WHERE source='inference' AND outcome='succeeded') AS successful_inferences "
+            "FROM billing_usage").fetchone()
+        return {**orders,**usage,"currency":"USD","test_mode":True,
+                "live_revenue_cents":None,"mrr_cents":None,"arr_cents":None}
