@@ -87,6 +87,12 @@ def release_villa(context, namespace, release, secret, image, token):
     validate(context,namespace,release,secret,image)
     if len(token)<32:
         raise ValueError("Runtime bearer token required")
+    _rollout(context, namespace, release, secret, image, token, enable_llm=True)
+    print("PRODUCTION_VILLA_HTTP_LLM_GATE=PASS")
+
+
+def _rollout(context, namespace, release, secret, image, token, *, enable_llm, pull_policy="IfNotPresent"):
+    """Internal shared release mechanism. Public entry point enforces production approval."""
     helm=("helm","--kube-context",context,"-n",namespace)
     # List failures are fatal; never treat an unavailable cluster as a new release.
     result=run(*helm,"list","--all","--filter","^"+release+"$","-o","json",
@@ -99,7 +105,8 @@ def release_villa(context, namespace, release, secret, image, token):
         previous=str(int(records[0]["revision"]))
     run(*helm,"upgrade","--install",release,str(CHART),"--atomic","--timeout","4m",
         "--set-string","image="+image,"--set-string","existingSecret="+secret,
-        "--set","enableLLM=true")
+        "--set-string","imagePullPolicy="+pull_policy,
+        "--set","enableLLM="+str(enable_llm).lower())
     try:
         run("kubectl","--context",context,"-n",namespace,"rollout","status",
             "deployment/"+release,"--timeout=120s")
@@ -110,7 +117,6 @@ def release_villa(context, namespace, release, secret, image, token):
         else:
             run(*helm,"uninstall",release,"--wait","--timeout","4m")
         raise
-    print("PRODUCTION_VILLA_HTTP_LLM_GATE=PASS")
 
 
 def main():
