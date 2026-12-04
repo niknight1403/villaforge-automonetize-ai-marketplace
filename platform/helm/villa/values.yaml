@@ -1,0 +1,12 @@
+image: ""
+imagePullPolicy: IfNotPresent
+existingSecret: ""
+replicas: 1
+enableLLM: false
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: "1"
+    memory: 256Mi
