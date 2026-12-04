@@ -121,3 +121,13 @@ CREATE TABLE IF NOT EXISTS operating_cost_entries (
 CREATE INDEX IF NOT EXISTS operating_cost_month ON operating_cost_entries(incurred_on);
 
 CREATE INDEX IF NOT EXISTS billing_inference_rate ON billing_usage(tenant,created_at) WHERE source='inference';
+
+CREATE TABLE IF NOT EXISTS tenant_identities (
+ issuer text NOT NULL,
+ subject text NOT NULL,
+ tenant text NOT NULL REFERENCES billing_accounts(tenant),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ revoked_at timestamptz,
+ PRIMARY KEY(issuer,subject)
+);
+CREATE INDEX IF NOT EXISTS tenant_identity_owner ON tenant_identities(tenant);
