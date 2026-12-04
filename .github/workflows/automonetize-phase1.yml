@@ -5,7 +5,7 @@ on:
       - 'platform/**'
       - '.github/workflows/automonetize-phase1.yml'
   push:
-    branches: ['feature/automonetize-suite-phase1']
+    branches: ['feature/automonetize-suite-phase1', 'feature/automonetize-swarm-scheduler']
     paths:
       - 'platform/**'
       - '.github/workflows/automonetize-phase1.yml'
@@ -40,7 +40,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r requirements.txt
-      - run: python -m compileall -q core.py blueprint.py worker.py
+      - run: python -m compileall -q core.py blueprint.py worker.py scheduler.py swarm.py
       - run: pytest -q test_pipeline.py
       - run: docker build -t automonetize-phase1 .
       - run: test "$(docker run --rm automonetize-phase1 id -u)" = 10001
