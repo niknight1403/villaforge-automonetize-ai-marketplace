@@ -81,3 +81,17 @@ jobs:
       - run: python k8s_smoke.py
       - if: always()
         run: kind delete cluster --name automonetize-ci
+  monitoring-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: platform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt playwright==1.52.0
+      - run: python -m playwright install --with-deps chromium
+      - run: python monitoring_smoke.py
