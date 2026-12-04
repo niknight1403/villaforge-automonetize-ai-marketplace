@@ -2,14 +2,23 @@
 import hashlib
 import json
 import pytest
-from release_evidence import validate, REQUIRED, FILES
+from release_evidence import validate as validate_both, REQUIRED, FILES
 
-def fixture(tmp_path):
+def write_fixture(tmp_path,arch):
     for name in FILES:
         content=json.dumps({"bomFormat":"CycloneDX","components":[{"name":"fixture"}]}) if name.endswith(".json") else "a"*64+"\n"
-        (tmp_path/name).write_text(content)
+        (tmp_path/name).write_text(arch+"\n" if name=="architecture.txt" else content)
     (tmp_path/"SHA256SUMS").write_text("".join(hashlib.sha256((tmp_path/name).read_bytes()).hexdigest()+"  "+name+"\n" for name in sorted(FILES)))
     return {name:"success" for name in REQUIRED}
+
+def fixture(tmp_path):
+    arm=tmp_path.parent/(tmp_path.name+"-arm64")
+    arm.mkdir()
+    write_fixture(arm,"arm64")
+    return write_fixture(tmp_path,"amd64")
+
+def validate(tmp_path,*args):
+    return validate_both(tmp_path,*args,tmp_path.parent/(tmp_path.name+"-arm64"))
 
 def test_valid_candidate_never_approves_production(tmp_path):
     results=fixture(tmp_path)
@@ -40,7 +49,7 @@ def test_tampered_evidence_and_push_sha_mismatch(tmp_path):
 def test_checksum_manifest_real_filename_format(tmp_path):
     results=fixture(tmp_path)
     assert "control.image-archive.sha256" in (tmp_path/"SHA256SUMS").read_text()
-    assert validate(tmp_path,results,"a"*40,"a"*40,"1","1","push")["images"]["control"]["archive_sha256"]=="a"*64
+    assert validate(tmp_path,results,"a"*40,"a"*40,"1","1","push")["images"]["amd64"]["control"]["archive_sha256"]=="a"*64
 
 @pytest.mark.parametrize("kind",["unknown_name","path_traversal","duplicate","missing"])
 def test_invalid_manifest_entries(tmp_path,kind):
@@ -66,5 +75,21 @@ def test_manifest_symlink_rejected(tmp_path):
     outside.write_bytes(manifest.read_bytes())
     manifest.unlink()
     manifest.symlink_to(outside)
+    with pytest.raises(ValueError):
+        validate(tmp_path,results,"a"*40,"a"*40,"1","1","push")
+
+
+def test_both_architectures_required(tmp_path):
+    results=fixture(tmp_path)
+    result=validate(tmp_path,results,"a"*40,"a"*40,"1","1","push")
+    assert set(result["images"])=={"amd64","arm64"}
+    arm=tmp_path.parent/(tmp_path.name+"-arm64")
+    write_fixture(arm,"amd64")
+    with pytest.raises(ValueError,match="Architecture evidence mismatch"):
+        validate(tmp_path,results,"a"*40,"a"*40,"1","1","push")
+
+def test_arm64_failure_blocks_candidate(tmp_path):
+    results=fixture(tmp_path)
+    results["security-arm64"]="failure"
     with pytest.raises(ValueError):
         validate(tmp_path,results,"a"*40,"a"*40,"1","1","push")
