@@ -35,3 +35,36 @@ def test_tampered_evidence_and_push_sha_mismatch(tmp_path):
     (tmp_path/"control.cdx.json").write_text("{}")
     with pytest.raises(ValueError):
         validate(tmp_path,results,"a"*40,"a"*40,"1","1","push")
+
+
+def test_checksum_manifest_real_filename_format(tmp_path):
+    results=fixture(tmp_path)
+    assert "control.image-archive.sha256" in (tmp_path/"SHA256SUMS").read_text()
+    assert validate(tmp_path,results,"a"*40,"a"*40,"1","1","push")["images"]["control"]["archive_sha256"]=="a"*64
+
+@pytest.mark.parametrize("kind",["unknown_name","path_traversal","duplicate","missing"])
+def test_invalid_manifest_entries(tmp_path,kind):
+    results=fixture(tmp_path)
+    manifest=tmp_path/"SHA256SUMS"
+    lines=manifest.read_text().splitlines()
+    if kind=="unknown_name":
+        lines[0]=lines[0].replace(lines[0].split("  ")[1],"unknown.sha256")
+    elif kind=="path_traversal":
+        lines[0]=lines[0].replace("  ","  ../")
+    elif kind=="duplicate":
+        lines.append(lines[0])
+    else:
+        lines.pop()
+    manifest.write_text("\n".join(lines)+"\n")
+    with pytest.raises(ValueError):
+        validate(tmp_path,results,"a"*40,"a"*40,"1","1","push")
+
+def test_manifest_symlink_rejected(tmp_path):
+    results=fixture(tmp_path)
+    manifest=tmp_path/"SHA256SUMS"
+    outside=tmp_path.parent/(tmp_path.name+"-manifest")
+    outside.write_bytes(manifest.read_bytes())
+    manifest.unlink()
+    manifest.symlink_to(outside)
+    with pytest.raises(ValueError):
+        validate(tmp_path,results,"a"*40,"a"*40,"1","1","push")
