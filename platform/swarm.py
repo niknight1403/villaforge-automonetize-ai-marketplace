@@ -1,6 +1,5 @@
 """Bounded planner and architect; model outputs remain data, never executable code."""
 import os
-import json
 import httpx
 from pydantic import BaseModel, Field, ValidationError
 from blueprint import generate
@@ -22,12 +21,14 @@ def planner(job):
         raise PlanningError("Unknown planner mode")
     url, key, model = (os.getenv(k) for k in
         ("APPROVED_LLM_URL", "APPROVED_LLM_KEY", "APPROVED_LLM_MODEL"))
-    if not url or not url.startswith("https://") or not key or not model:
+    local = os.getenv("ALLOW_LOCAL_LLM") == "1" and url == "http://127.0.0.1:11434/v1/chat/completions"
+    if not url or not model or (not local and (not url.startswith("https://") or not key)):
         raise PlanningError("Approved live planner not configured")
     try:
-        with httpx.Client(timeout=25, follow_redirects=False, trust_env=False) as client:
-            response = client.post(url, headers={"Authorization":"Bearer "+key}, json={
-                "model":model, "max_tokens":800, "messages":[
+        with httpx.Client(timeout=90 if local else 25, follow_redirects=False, trust_env=False) as client:
+            response = client.post(url, headers={} if local else {"Authorization":"Bearer "+key}, json={
+                "model":model, "max_tokens":256 if local else 800, "temperature":0,
+                **({"response_format":{"type":"json_object"}} if local else {}), "messages":[
                     {"role":"system","content":"Return only a JSON object with purpose and system_instruction. Design a text-only service. Never return executable code or credentials."},
                     {"role":"user","content":job["objective"]}]})
             response.raise_for_status()
