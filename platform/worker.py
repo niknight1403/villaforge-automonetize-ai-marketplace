@@ -1,5 +1,4 @@
 """Transactional queue workers. Row locks prevent duplicate concurrent stage execution."""
-import json
 import os
 import subprocess
 import sys
@@ -23,6 +22,16 @@ def verify_and_package(source):
         (path / "service.py").write_text(source)
         (path / "requirements.txt").write_text(
             "fastapi==0.115.12\\nuvicorn==0.34.2\\nhttpx==0.28.1\\n".replace("\\n", "\n"))
+        (path / "Dockerfile").write_text(
+            "FROM python:3.12-slim\n"
+            "WORKDIR /app\n"
+            "COPY requirements.txt .\n"
+            "RUN pip install --no-cache-dir -r requirements.txt\n"
+            "COPY service.py .\n"
+            "USER 10001:10001\n"
+            "ENV PYTHONDONTWRITEBYTECODE=1\n"
+            "EXPOSE 8000\n"
+            'CMD ["uvicorn","service:app","--host","0.0.0.0","--port","8000"]\n')
         # The source is from our fixed blueprint, not arbitrary model-generated code.
         check = (
             "from fastapi.testclient import TestClient; from service import app;"
@@ -36,7 +45,7 @@ def verify_and_package(source):
                        env={"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1"},
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         git(path, "init", "-q")
-        git(path, "add", "service.py", "requirements.txt")
+        git(path, "add", "service.py", "requirements.txt", "Dockerfile")
         git(path, "-c", "user.name=AutoMonetizeSuite", "-c",
             "user.email=automation@example.invalid", "commit", "-qm", "Verified blueprint")
         sha = git(path, "rev-parse", "HEAD").decode().strip()
