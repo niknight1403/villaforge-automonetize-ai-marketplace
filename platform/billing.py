@@ -184,6 +184,11 @@ def reconcile_event(event):
         inserted=conn.execute("INSERT INTO billing_events(event_id,event_type) VALUES (%s,%s) ON CONFLICT DO NOTHING RETURNING event_id",(eid,kind)).fetchone()
         if not inserted:
             return {"received":True,"duplicate":True}
+        if kind in {"charge.refunded","charge.dispute.created"}:
+            from payg import flag_charge
+            obj=event["data"]["object"]
+            flag_charge(conn,obj.get("id") if kind=="charge.refunded" else obj.get("charge"))
+            return {"received":True}
         if kind in {"checkout.session.completed","checkout.session.async_payment_succeeded"}:
             obj=event["data"]["object"]
             order_id=obj.get("metadata",{}).get("ams_payg_order")
@@ -263,7 +268,7 @@ def account_status(tenant:str,authorization:str|None=Header(default=None)):
         limit=allowance(row)
         return {"tenant":tenant,"subscription_status":row["status"],"plan":"pro" if limit==10000 else "free",
                 "used":used,"limit":limit,"remaining":max(0,limit-used),"test_mode":True,
-                "credit_units":row["credit_units"],"subscription_synced_at":row["subscription_synced_at"],
+                "credit_units":row["credit_units"],"credits_frozen":row["credits_frozen"],"subscription_synced_at":row["subscription_synced_at"],
                 "cancel_at_period_end":row["cancel_at_period_end"],"current_period_end":row["current_period_end"]}
 
 
