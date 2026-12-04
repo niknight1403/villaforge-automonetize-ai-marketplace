@@ -102,3 +102,9 @@ ALTER TABLE billing_usage ADD COLUMN IF NOT EXISTS credit_units integer NOT NULL
 
 ALTER TABLE billing_credit_orders ADD COLUMN IF NOT EXISTS stripe_charge text UNIQUE;
 ALTER TABLE billing_accounts ADD COLUMN IF NOT EXISTS credits_frozen boolean NOT NULL DEFAULT false;
+
+ALTER TABLE billing_accounts ADD COLUMN IF NOT EXISTS recurring_amount_cents bigint;
+ALTER TABLE billing_accounts ADD COLUMN IF NOT EXISTS recurring_currency text;
+ALTER TABLE billing_accounts ADD COLUMN IF NOT EXISTS recurring_interval text;
+ALTER TABLE billing_accounts ADD COLUMN IF NOT EXISTS recurring_interval_count integer;
+ALTER TABLE billing_accounts ADD COLUMN IF NOT EXISTS recurring_discounted boolean NOT NULL DEFAULT true;
