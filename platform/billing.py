@@ -7,6 +7,7 @@ import json
 import os
 import re
 import time
+from datetime import datetime, timezone, timedelta
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -93,14 +94,17 @@ def checkout(body:Tenant, authorization:str|None=Header(default=None)):
         conn.execute("INSERT INTO billing_accounts(tenant) VALUES (%s) ON CONFLICT DO NOTHING",(body.tenant,))
         account=conn.execute("SELECT * FROM billing_accounts WHERE tenant=%s FOR UPDATE",(body.tenant,)).fetchone()
         if account["stripe_subscription"]:
-            raise HTTPException(409,"Use the customer portal for existing subscriptions")
+            sync_subscription(conn,account,account["stripe_subscription"])
+            account=conn.execute("SELECT * FROM billing_accounts WHERE tenant=%s",(body.tenant,)).fetchone()
+            if account["status"] not in ("canceled","incomplete_expired"):
+                raise HTTPException(409,"Use the customer portal for existing subscriptions")
         if account["checkout_id"]:
             existing=stripe_call("GET","checkout/sessions/"+stripe_id(account["checkout_id"],"cs_test_"))
             if existing.get("status")=="open":
                 return {"url":existing["url"],"session_id":account["checkout_id"],"test_mode":True}
-            if existing.get("status")=="complete":
-                raise HTTPException(409,"Completed checkout awaiting webhook reconciliation")
-            if existing.get("status")!="expired":
+            if existing.get("status")=="complete" and account["status"] not in ("canceled","incomplete_expired"):
+                raise HTTPException(409,"Completed checkout awaiting reconciliation")
+            if existing.get("status") not in ("expired","complete"):
                 raise HTTPException(502,"Unknown checkout state")
         # A stable key survives a network failure between Stripe and PostgreSQL.
         idem=hashlib.sha256(("checkout:"+body.tenant+":"+str(account["checkout_id"])+":"+price).encode()).hexdigest()
@@ -113,7 +117,7 @@ def checkout(body:Tenant, authorization:str|None=Header(default=None)):
             "line_items[0][quantity]":"1","success_url":url,"cancel_url":url,
             "client_reference_id":body.tenant,"subscription_data[metadata][tenant]":body.tenant})
         sid=stripe_id(session["id"],"cs_test_")
-        conn.execute("UPDATE billing_accounts SET stripe_customer=%s,checkout_id=%s,checkout_url=%s,updated_at=now() WHERE tenant=%s",
+        conn.execute("UPDATE billing_accounts SET stripe_customer=%s,checkout_id=%s,checkout_url=%s,stripe_subscription=NULL,price_id=NULL,status='free',subscription_synced_at=NULL,cancel_at_period_end=false,current_period_end=NULL,updated_at=now() WHERE tenant=%s",
                      (customer,sid,session["url"],body.tenant))
         return {"url":session["url"],"session_id":sid,"test_mode":True}
 
@@ -195,22 +199,23 @@ def reconcile_event(event):
             if sid:
                 sid=stripe_id(sid,"sub_")
                 if account["stripe_subscription"] and account["stripe_subscription"]!=sid:
-                    raise HTTPException(409,"Multiple subscriptions require operator reconciliation")
-                sub=stripe_call("GET","subscriptions/"+sid)
-                if sub.get("customer")!=customer or sub.get("metadata",{}).get("tenant")!=account["tenant"]:
-                    raise HTTPException(409,"Subscription ownership mismatch")
-                items=sub.get("items",{}).get("data",[])
-                pid=items[0].get("price",{}).get("id") if len(items)==1 and items[0].get("quantity")==1 else None
-                status=sub.get("status","unknown")
-                conn.execute("UPDATE billing_accounts SET stripe_subscription=%s,status=%s,price_id=%s,updated_at=now() WHERE tenant=%s",
-                             (sid,status,pid,account["tenant"]))
+                    return {"received":True,"reconcile_required":True}
+                if not account["stripe_subscription"]:
+                    session = stripe_call("GET","checkout/sessions/"+stripe_id(account["checkout_id"],"cs_test_")) if account["checkout_id"] else {}
+                    if session.get("subscription") != sid:
+                        return {"received":True,"reconcile_required":True}
+                sync_subscription(conn,account,sid)
     return {"received":True}
 
 
 def allowance(row):
     price=os.getenv("STRIPE_PRO_PRICE_ID","")
     enabled = os.getenv("BILLING_TEST_ENABLED") == "1" and os.getenv("STRIPE_SECRET_KEY","").startswith(("sk_test_","rk_test_"))
-    return 10000 if (enabled and price and row["price_id"]==price and row["status"] in ("active","trialing")) else 100
+    now=datetime.now(timezone.utc)
+    synced=row.get("subscription_synced_at")
+    end=row.get("current_period_end")
+    fresh=bool(synced and now-timedelta(minutes=15)<=synced<=now+timedelta(seconds=30) and end and end>now)
+    return 10000 if (enabled and fresh and price and row["price_id"]==price and row["status"] in ("active","trialing")) else 100
 
 
 @router.post("/usage")
@@ -245,3 +250,45 @@ def account_status(tenant:str,authorization:str|None=Header(default=None)):
         limit=allowance(row)
         return {"tenant":tenant,"subscription_status":row["status"],"plan":"pro" if limit==10000 else "free",
                 "used":used,"limit":limit,"remaining":max(0,limit-used),"test_mode":True}
+
+
+def sync_subscription(conn,account,sid):
+    sid=stripe_id(sid,"sub_")
+    sub=stripe_call("GET","subscriptions/"+sid)
+    if sub.get("id")!=sid or sub.get("customer")!=account["stripe_customer"] or sub.get("metadata",{}).get("tenant")!=account["tenant"]:
+        raise HTTPException(409,"Subscription ownership mismatch")
+    items=sub.get("items",{}).get("data",[])
+    pid=items[0].get("price",{}).get("id") if len(items)==1 and items[0].get("quantity")==1 else None
+    status=sub.get("status","unknown")
+    end=sub.get("current_period_end")
+    try:
+        period_end=datetime.fromtimestamp(end,timezone.utc) if isinstance(end,int) else None
+    except (ValueError,OverflowError,OSError):
+        raise HTTPException(502,"Invalid subscription period") from None
+    conn.execute("UPDATE billing_accounts SET stripe_subscription=%s,status=%s,price_id=%s,subscription_synced_at=now(),cancel_at_period_end=%s,current_period_end=%s,updated_at=now() WHERE tenant=%s",
+                 (sid,status,pid,sub.get("cancel_at_period_end") is True,period_end,account["tenant"]))
+    return {"subscription_status":status,"cancel_at_period_end":sub.get("cancel_at_period_end") is True,
+            "current_period_end":period_end}
+
+
+def reconcile_account(conn,account):
+    if account["stripe_subscription"]:
+        return sync_subscription(conn,account,account["stripe_subscription"])
+    if account["checkout_id"]:
+        session=stripe_call("GET","checkout/sessions/"+stripe_id(account["checkout_id"],"cs_test_"))
+        if session.get("customer")!=account["stripe_customer"] or session.get("client_reference_id")!=account["tenant"]:
+            raise HTTPException(409,"Checkout ownership mismatch")
+        if session.get("status")=="complete" and session.get("subscription"):
+            return sync_subscription(conn,account,session["subscription"])
+    return {"subscription_status":"free"}
+
+
+@router.post("/reconcile")
+def reconcile(body:Tenant,authorization:str|None=Header(default=None)):
+    operator(authorization)
+    stripe_config()
+    with database() as conn:
+        account=conn.execute("SELECT * FROM billing_accounts WHERE tenant=%s FOR UPDATE",(body.tenant,)).fetchone()
+        if not account:
+            raise HTTPException(404,"Billing account not found")
+        return reconcile_account(conn,account)
