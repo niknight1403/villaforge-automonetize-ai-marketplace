@@ -99,3 +99,6 @@ CREATE TABLE IF NOT EXISTS billing_credit_orders (
 );
 ALTER TABLE billing_accounts ADD COLUMN IF NOT EXISTS credit_units bigint NOT NULL DEFAULT 0 CHECK(credit_units>=0);
 ALTER TABLE billing_usage ADD COLUMN IF NOT EXISTS credit_units integer NOT NULL DEFAULT 0 CHECK(credit_units>=0 AND credit_units<=units);
+
+ALTER TABLE billing_credit_orders ADD COLUMN IF NOT EXISTS stripe_charge text UNIQUE;
+ALTER TABLE billing_accounts ADD COLUMN IF NOT EXISTS credits_frozen boolean NOT NULL DEFAULT false;
