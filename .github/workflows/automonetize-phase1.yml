@@ -145,8 +145,32 @@ jobs:
           path: platform/security-evidence/
           if-no-files-found: error
           retention-days: 7
+  security-arm64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: platform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - run: pip install -r requirements.txt pip-audit==2.9.0
+      - run: bash security_gate.sh
+        env:
+          AMS_BUILD_ARCH: arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: security-arm64-evidence-${{ github.sha }}-${{ github.run_attempt }}
+          path: platform/security-evidence/
+          if-no-files-found: error
+          retention-days: 7
   release-evidence:
-    needs: [integration, kubernetes, monitoring-browser, database-recovery, security-audit]
+    needs: [integration, kubernetes, monitoring-browser, database-recovery, security-audit, security-arm64]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -155,7 +179,7 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
-          python3 -c 'import json,os,sys; r=json.loads(os.environ["RESULTS"]); sys.exit(0 if len(r)==5 and all(v["result"]=="success" for v in r.values()) else 1)'
+          python3 -c 'import json,os,sys; r=json.loads(os.environ["RESULTS"]); sys.exit(0 if len(r)==6 and all(v["result"]=="success" for v in r.values()) else 1)'
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -163,14 +187,18 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: security-evidence-${{ github.sha }}-${{ github.run_attempt }}
-          path: candidate-evidence
+          path: candidate-evidence/amd64
+      - uses: actions/download-artifact@v4
+        with:
+          name: security-arm64-evidence-${{ github.sha }}-${{ github.run_attempt }}
+          path: candidate-evidence/arm64
       - name: Validate exact commit and evidence
         env:
           RESULTS: ${{ toJSON(needs) }}
           TESTED_SHA: ${{ github.sha }}
           SOURCE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          python platform/release_evidence.py --evidence candidate-evidence \
+          python platform/release_evidence.py --evidence candidate-evidence/amd64 --arm-evidence candidate-evidence/arm64 \
             --results "$(python -c 'import json,os; print(json.dumps({k:v["result"] for k,v in json.loads(os.environ["RESULTS"]).items()}))')" \
             --sha "$TESTED_SHA" --head "$SOURCE_HEAD" --run-id "$GITHUB_RUN_ID" \
             --run-attempt "$GITHUB_RUN_ATTEMPT" --event "$GITHUB_EVENT_NAME" \
