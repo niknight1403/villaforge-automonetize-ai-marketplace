@@ -140,9 +140,11 @@ def revenue(authorization:str|None=Header(default=None)):
         orders=conn.execute("SELECT count(*) FILTER(WHERE state='credited') AS credited_orders, "
             "COALESCE(sum(amount_cents) FILTER(WHERE state='credited'),0) AS credited_test_payment_cents, "
             "count(*) FILTER(WHERE state='review') AS review_orders FROM billing_credit_orders").fetchone()
+        from revenue import aggregate
+        recurring=aggregate(conn.execute("SELECT * FROM billing_accounts WHERE stripe_subscription IS NOT NULL").fetchall())
         usage=conn.execute("SELECT COALESCE(sum(units),0) AS request_units, "
             "COALESCE(sum(credit_units),0) AS consumed_credit_units, "
             "count(*) FILTER(WHERE source='inference' AND outcome='succeeded') AS successful_inferences "
             "FROM billing_usage").fetchone()
-        return {**orders,**usage,"currency":"USD","test_mode":True,
+        return {**orders,**usage,**recurring,"currency":"USD","test_mode":True,
                 "live_revenue_cents":None,"mrr_cents":None,"arr_cents":None}
