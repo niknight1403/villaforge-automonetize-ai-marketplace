@@ -28,8 +28,13 @@ jobs:
       - name: Verify actual legacy HTTP health
         run: |
           docker run -d --name marketplace-smoke -p 127.0.0.1:3000:3000 ai-marketplace:latest
-          trap 'docker rm -f marketplace-smoke' EXIT
-          curl --retry 10 --retry-connrefused --retry-delay 2 --fail --silent --show-error http://127.0.0.1:3000/health
+          trap 'docker logs marketplace-smoke; docker rm -f marketplace-smoke' EXIT
+          for i in $(seq 1 30); do
+            if curl --max-time 3 --fail --silent --show-error http://127.0.0.1:3000/health; then exit 0; fi
+            if [ "$(docker inspect -f '{{.State.Running}}' marketplace-smoke)" != true ]; then exit 1; fi
+            sleep 1
+          done
+          exit 1
 
   deploy:
     needs: build
