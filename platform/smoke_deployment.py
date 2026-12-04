@@ -95,7 +95,7 @@ def main():
                 "--tmpfs", "/tmp", "--cap-drop", "ALL",
                 "--security-opt", "no-new-privileges", "--cpus", "1",
                 "--memory", "256m", "--pids-limit", "64", *networking,
-                *flags, image, env=docker_env)
+                *flags, image, *(["uvicorn","service:app","--host","127.0.0.1","--port","8000"] if local else []), env=docker_env)
             binding = "127.0.0.1:8000" if local else subprocess.check_output(
                 ["docker", "port", container, "8000/tcp"], text=True, timeout=10).strip()
             villa = "http://" + binding
