@@ -5,10 +5,13 @@ umask 077
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 status=0
+arch="${AMS_BUILD_ARCH:-amd64}"
+case "$arch" in amd64) machine=x86_64 ;; arm64) machine=aarch64 ;; *) exit 2 ;; esac
+platform="linux/$arch"
 mkdir -p "$PWD/security-evidence"
 evidence="$PWD/security-evidence"
 python -m pip_audit -r requirements.txt || status=1
-docker build --pull -t ams-security-ci:local .
+docker build --pull --platform "$platform" -t ams-security-ci:local .
 docker save ams-security-ci:local -o "$work/control.tar"
 # Scan the generated trusted service image as well as the control plane.
 python - "$work" <<'PY'
@@ -24,8 +27,15 @@ sha,bundle=verify_and_package(builder(plan))
 subprocess.run(["git","clone","-q",str(root/"villa.bundle"),str(root/"villa")],check=True)
 assert subprocess.check_output(["git","-C",str(root/"villa"),"rev-parse","HEAD"],text=True).strip()==sha
 PY
-docker build --pull -t ams-villa-security-ci:local "$work/villa"
+docker build --pull --platform "$platform" -t ams-villa-security-ci:local "$work/villa"
 docker save ams-villa-security-ci:local -o "$work/villa.tar"
+for image in ams-security-ci:local ams-villa-security-ci:local; do
+  test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = "$platform"
+  docker run --rm --platform "$platform" --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges --entrypoint python "$image" -c 'import os,platform,sys; assert os.getuid()==10001; assert platform.machine()==sys.argv[1]' "$machine"
+done
+docker run --rm --platform "$platform" --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges --entrypoint python ams-security-ci:local -c 'from core import app; from fastapi.testclient import TestClient; assert TestClient(app).get("/live").json()=={"status":"ok"}'
+docker run --rm --platform "$platform" --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges --entrypoint python ams-villa-security-ci:local -c 'from service import app; from fastapi.testclient import TestClient; assert TestClient(app).get("/health").json()=={"status":"ok"}; assert TestClient(app).post("/generate",json={"text":"hello"}).status_code==503'
+printf "%s\n" "$arch" > "$evidence/architecture.txt"
 for archive in control villa; do
   docker run --rm --mount "type=bind,src=$work,dst=/scan,readonly" \
     aquasec/trivy:0.65.0 image --input "/scan/$archive.tar" \
@@ -41,9 +51,10 @@ for name in ("control","villa"):
     data=json.loads((Path(sys.argv[1])/(name+".cdx.json")).read_text())
     assert data["bomFormat"]=="CycloneDX" and data["components"], "Missing SBOM components"
 PY
-(cd "$evidence" && sha256sum *.cdx.json *.image-archive.sha256 > SHA256SUMS && sha256sum -c SHA256SUMS)
+(cd "$evidence" && sha256sum *.cdx.json *.image-archive.sha256 architecture.txt > SHA256SUMS && sha256sum -c SHA256SUMS)
 if [ "$status" -ne 0 ]; then
   echo REAL_DEPENDENCY_CONTAINER_SECURITY_GATE=FAIL
   exit 1
 fi
 echo REAL_DEPENDENCY_CONTAINER_SECURITY_GATE=PASS
+echo "REAL_CONTAINER_ARCHITECTURE_GATE=$arch:PASS"
