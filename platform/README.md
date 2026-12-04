@@ -1,0 +1,21 @@
+# AutoMonetizeSuite — Phase 1 increment
+
+Isolated Python control plane. Existing JavaScript app is unchanged and is not certified.
+PostgreSQL is the durable queue; workers claim rows with FOR UPDATE SKIP LOCKED.
+The trusted text-service blueprint is generated, tested and delivered as a Git bundle.
+The verified state means local blueprint health/OpenAPI/auth and Git packaging, not an LLM inference or deployment.
+The generated service requires an explicitly approved HTTPS LLM endpoint, key and model; no automatic paid route.
+No arbitrary generated code execution, live payments or cloud provisioning.
+
+Set DATABASE_URL (PostgreSQL), POSTGRES_PASSWORD and CONTROL_TOKEN (random >=32 characters) externally; never commit them.
+Run docker compose up --build in this directory. API binds loopback only.
+Run pytest -q test_pipeline.py against an isolated real PostgreSQL database.
+Control token is operator-only; tenant JWT/keys and tenant isolation are Phase 3 gates.
+Production Helm/Kubernetes, scheduler, full LLM swarm, repair loop, and real deployment remain Phase 1 blockers.
+Do not expose this service publicly or merge based on blueprint verification alone.
+
+## Network deployment acceptance
+
+Run `python smoke_deployment.py` from platform with a reachable isolated PostgreSQL and Docker daemon. The test starts the actual HTTP API and worker, submits a job, fetches and clones the Git bundle, builds its image, starts a hardened container on loopback, and tests health, OpenAPI and authentication. Without a configured model the authorized inference must return 503; this is explicitly NOT a live model pass.
+
+For live inference set RUN_LIVE_LLM=1 and inject APPROVED_LLM_URL, APPROVED_LLM_KEY and APPROVED_LLM_MODEL through the environment for an owner-approved free route. Never pass secrets as command-line values or commit them. The test makes one bounded inference and fails on missing configuration, HTTP errors or empty output. This does not deploy to production or verify Kubernetes.

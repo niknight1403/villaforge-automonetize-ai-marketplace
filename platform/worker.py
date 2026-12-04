@@ -1,0 +1,95 @@
+"""Transactional queue workers. Row locks prevent duplicate concurrent stage execution."""
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from psycopg.types.json import Jsonb
+from core import db
+from blueprint import generate
+
+
+def git(cwd, *args):
+    return subprocess.check_output(["git", "-C", str(cwd), *args],
+        stderr=subprocess.DEVNULL, timeout=15)
+
+
+def verify_and_package(source):
+    with tempfile.TemporaryDirectory() as temp:
+        path = Path(temp)
+        (path / "service.py").write_text(source)
+        (path / "requirements.txt").write_text(
+            "fastapi==0.115.12\\nuvicorn==0.34.2\\nhttpx==0.28.1\\n".replace("\\n", "\n"))
+        (path / "Dockerfile").write_text(
+            "FROM python:3.12-slim\n"
+            "WORKDIR /app\n"
+            "COPY requirements.txt .\n"
+            "RUN pip install --no-cache-dir -r requirements.txt\n"
+            "COPY service.py .\n"
+            "USER 10001:10001\n"
+            "ENV PYTHONDONTWRITEBYTECODE=1\n"
+            "EXPOSE 8000\n"
+            'CMD ["uvicorn","service:app","--host","0.0.0.0","--port","8000"]\n')
+        # The source is from our fixed blueprint, not arbitrary model-generated code.
+        check = (
+            "from fastapi.testclient import TestClient; from service import app;"
+            "c=TestClient(app);"
+            "assert c.get('/health').json()=={'status':'ok'};"
+            "assert c.get('/openapi.json').status_code==200;"
+            "assert '/generate' in c.get('/openapi.json').json()['paths'];"
+            "assert c.post('/generate',json={'text':'test'}).status_code==503"
+        )
+        subprocess.run([sys.executable, "-c", check], cwd=path, check=True, timeout=20,
+                       env={"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1"},
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        git(path, "init", "-q")
+        git(path, "add", "service.py", "requirements.txt", "Dockerfile")
+        git(path, "-c", "user.name=AutoMonetizeSuite", "-c",
+            "user.email=automation@example.invalid", "commit", "-qm", "Verified blueprint")
+        sha = git(path, "rev-parse", "HEAD").decode().strip()
+        git(path, "bundle", "create", "villa.bundle", "HEAD")
+        git(path, "bundle", "verify", "villa.bundle")
+        return sha, (path / "villa.bundle").read_bytes()
+
+
+def step():
+    with db() as conn:
+        job = conn.execute(
+            "SELECT * FROM villa_jobs WHERE state IN ('queued','planned','built') "
+            "ORDER BY updated_at,id FOR UPDATE SKIP LOCKED LIMIT 1"
+        ).fetchone()
+        if not job:
+            return False
+        state = job["state"]
+        try:
+            if state == "queued":
+                plan = {"name":job["name"],"objective":job["objective"],"blueprint":"llm-text-v1"}
+                conn.execute("UPDATE villa_jobs SET plan=%s WHERE id=%s", (Jsonb(plan),job["id"]))
+                next_state = "planned"
+            elif state == "planned":
+                conn.execute("UPDATE villa_jobs SET source=%s WHERE id=%s",
+                             (generate(job["plan"]),job["id"]))
+                next_state = "built"
+            else:
+                sha, bundle = verify_and_package(job["source"])
+                conn.execute("UPDATE villa_jobs SET git_sha=%s,git_bundle=%s WHERE id=%s",
+                             (sha,bundle,job["id"]))
+                next_state = "verified"
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            attempts = job["attempts"] + 1
+            next_state = "failed" if attempts >= 3 else state
+            conn.execute("UPDATE villa_jobs SET attempts=%s,error_code=%s,updated_at=now(),state=%s WHERE id=%s",
+                         (attempts,type(exc).__name__,next_state,job["id"]))
+        else:
+            conn.execute("UPDATE villa_jobs SET state=%s,error_code=NULL,attempts=0,updated_at=now() WHERE id=%s",
+                         (next_state,job["id"]))
+        conn.execute("INSERT INTO villa_events(job_id,state) VALUES (%s,%s)", (job["id"],next_state))
+        return True
+
+
+if __name__ == "__main__":
+    while True:
+        if not step():
+            time.sleep(1)
