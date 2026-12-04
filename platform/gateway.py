@@ -63,10 +63,12 @@ def reserve(job_id,authorization):
         conn.execute("INSERT INTO billing_accounts(tenant) VALUES (%s) ON CONFLICT DO NOTHING",(tenant,))
         account=conn.execute("SELECT * FROM billing_accounts WHERE tenant=%s FOR UPDATE",(tenant,)).fetchone()
         used=conn.execute("SELECT COALESCE(sum(units),0) AS total FROM billing_usage WHERE tenant=%s AND created_at>=date_trunc('month',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'",(tenant,)).fetchone()["total"]
-        if used>=allowance(account):
-            raise HTTPException(402,"Monthly quota exhausted")
+        from payg import extra_units
+        extra=extra_units(account,used,allowance(account),1)
+        if extra:
+            conn.execute("UPDATE billing_accounts SET credit_units=credit_units-%s WHERE tenant=%s",(extra,tenant))
         request_id=uuid.uuid4()
-        conn.execute("INSERT INTO billing_usage(tenant,request_id,units,source,outcome,job_id) VALUES (%s,%s,1,'inference','reserved',%s)",(tenant,request_id,job_id))
+        conn.execute("INSERT INTO billing_usage(tenant,request_id,units,source,outcome,job_id,credit_units) VALUES (%s,%s,1,'inference','reserved',%s,%s)",(tenant,request_id,job_id,extra))
     return tenant,request_id,url,token
 
 @router.post("/gateway/villas/{job_id}/generate")
