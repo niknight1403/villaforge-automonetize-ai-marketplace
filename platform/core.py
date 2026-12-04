@@ -22,6 +22,9 @@ from payg import router as payg_router
 app.include_router(payg_router)
 from control_center import router as control_router
 app.include_router(control_router)
+from telemetry import Observe, router as metrics_router
+app.include_router(metrics_router)
+app.add_middleware(Observe)
 PUBLIC = "id,tenant,name,objective,state,git_sha,attempts,error_code,created_at,updated_at"
 
 
