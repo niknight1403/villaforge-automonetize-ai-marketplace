@@ -184,6 +184,17 @@ def reconcile_event(event):
         inserted=conn.execute("INSERT INTO billing_events(event_id,event_type) VALUES (%s,%s) ON CONFLICT DO NOTHING RETURNING event_id",(eid,kind)).fetchone()
         if not inserted:
             return {"received":True,"duplicate":True}
+        if kind in {"checkout.session.completed","checkout.session.async_payment_succeeded"}:
+            obj=event["data"]["object"]
+            order_id=obj.get("metadata",{}).get("ams_payg_order")
+            if order_id:
+                from payg import settle
+                try:
+                    oid=UUID(order_id)
+                except ValueError:
+                    raise HTTPException(400,"Invalid credit order") from None
+                settle(conn,oid,obj.get("id"))
+                return {"received":True}
         if kind in {"customer.subscription.created","customer.subscription.updated","customer.subscription.deleted",
                     "customer.subscription.paused","customer.subscription.resumed","checkout.session.completed",
                     "invoice.paid","invoice.payment_failed"}:
@@ -231,10 +242,12 @@ def usage(body:Usage,authorization:str|None=Header(default=None)):
             return {"accepted":True,"duplicate":True}
         used=conn.execute("SELECT COALESCE(sum(units),0) AS total FROM billing_usage WHERE tenant=%s AND created_at>=date_trunc('month',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'",(body.tenant,)).fetchone()["total"]
         limit=allowance(row)
-        if used+body.units>limit:
-            raise HTTPException(402,"Monthly quota exhausted")
-        conn.execute("INSERT INTO billing_usage(tenant,request_id,units) VALUES (%s,%s,%s)",(body.tenant,body.request_id,body.units))
-        return {"accepted":True,"remaining":limit-used-body.units}
+        from payg import extra_units
+        extra=extra_units(row,used,limit,body.units)
+        if extra:
+            conn.execute("UPDATE billing_accounts SET credit_units=credit_units-%s WHERE tenant=%s",(extra,body.tenant))
+        conn.execute("INSERT INTO billing_usage(tenant,request_id,units,credit_units) VALUES (%s,%s,%s,%s)",(body.tenant,body.request_id,body.units,extra))
+        return {"accepted":True,"remaining":max(0,limit-used-body.units),"credit_units_used":extra}
 
 
 @router.get("/accounts/{tenant}")
@@ -250,7 +263,7 @@ def account_status(tenant:str,authorization:str|None=Header(default=None)):
         limit=allowance(row)
         return {"tenant":tenant,"subscription_status":row["status"],"plan":"pro" if limit==10000 else "free",
                 "used":used,"limit":limit,"remaining":max(0,limit-used),"test_mode":True,
-                "subscription_synced_at":row["subscription_synced_at"],
+                "credit_units":row["credit_units"],"subscription_synced_at":row["subscription_synced_at"],
                 "cancel_at_period_end":row["cancel_at_period_end"],"current_period_end":row["current_period_end"]}
 
 
