@@ -9,7 +9,7 @@ import uuid
 from pathlib import Path
 
 import httpx
-from core import initialize
+from core import initialize, db
 
 def run(*args, **kwargs):
     return subprocess.run(args, check=True, timeout=180, **kwargs)
@@ -29,20 +29,27 @@ def wait_health(client, url, process=None):
 def main():
     live = os.getenv("RUN_LIVE_LLM") == "1"
     config = ["APPROVED_LLM_URL", "APPROVED_LLM_KEY", "APPROVED_LLM_MODEL"]
-    if live and not all(os.getenv(k) for k in config):
+    local = live and os.getenv("ALLOW_LOCAL_LLM") == "1" and os.getenv("APPROVED_LLM_URL") == "http://127.0.0.1:11434/v1/chat/completions"
+    required = [k for k in config if k != "APPROVED_LLM_KEY" or not local]
+    if live and not all(os.getenv(k) for k in required):
         raise RuntimeError("Approved LLM configuration required for live gate")
     initialize()
     control_token = secrets.token_hex(32)
     villa_token = secrets.token_hex(32)
     env = dict(os.environ, CONTROL_TOKEN=control_token)
-    for k in config:
+    env["SWARM_PLANNER_MODE"] = "blueprint"
+    for k in config + ["ALLOW_LOCAL_LLM"]:
         env.pop(k, None)
+    worker_env = dict(env)
+    if live:
+        worker_env.update({k: os.environ[k] for k in config + ["ALLOW_LOCAL_LLM"] if k in os.environ})
+        worker_env["SWARM_PLANNER_MODE"] = "live"
     uid = uuid.uuid4().hex[:12]
     image = "automonetize-villa:" + uid
     container = "automonetize-villa-" + uid
     api = subprocess.Popen([sys.executable, "-m", "uvicorn", "core:app",
                             "--host", "127.0.0.1", "--port", "18081"], env=env)
-    worker = subprocess.Popen([sys.executable, "worker.py"], env=env)
+    worker = subprocess.Popen([sys.executable, "worker.py"], env=worker_env)
     try:
         with httpx.Client(timeout=5, trust_env=False) as client, tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -54,7 +61,7 @@ def main():
                 "objective": "Respond to the user concisely."})
             r.raise_for_status()
             job = r.json()["id"]
-            for _ in range(60):
+            for _ in range(220 if live else 60):
                 r = client.get(base + "/villas/" + job, headers=headers)
                 r.raise_for_status()
                 if r.json()["state"] == "verified":
@@ -64,6 +71,11 @@ def main():
                 time.sleep(1)
             else:
                 raise RuntimeError("Villa queue timed out")
+            if live:
+                with db() as conn:
+                    plan = conn.execute("SELECT plan FROM villa_jobs WHERE id=%s",(job,)).fetchone()["plan"]
+                assert plan["planner_mode"] == "live" and plan["purpose"].strip()
+                print("LIVE_PLANNER_GATE=PASS")
             r = client.get(base + "/villas/" + job + "/artifact", headers=headers)
             r.raise_for_status()
             bundle = root / "villa.bundle"
@@ -72,23 +84,25 @@ def main():
             run("docker", "build", "-t", image, str(root / "villa"))
             docker_env = dict(os.environ, VILLA_TOKEN=villa_token)
             flags = ["-e", "VILLA_TOKEN"]
-            for key in config:
+            for key in config + ["ALLOW_LOCAL_LLM"]:
                 if live:
-                    flags.extend(["-e", key])
+                    if key in docker_env:
+                        flags.extend(["-e", key])
                 else:
                     docker_env.pop(key, None)
+            networking = ["--network", "host"] if local else ["-p", "127.0.0.1::8000"]
             run("docker", "run", "-d", "--name", container, "--read-only",
                 "--tmpfs", "/tmp", "--cap-drop", "ALL",
                 "--security-opt", "no-new-privileges", "--cpus", "1",
-                "--memory", "256m", "--pids-limit", "64", "-p", "127.0.0.1::8000",
+                "--memory", "256m", "--pids-limit", "64", *networking,
                 *flags, image, env=docker_env)
-            binding = subprocess.check_output(["docker", "port", container, "8000/tcp"],
-                                              text=True, timeout=10).strip()
+            binding = "127.0.0.1:8000" if local else subprocess.check_output(
+                ["docker", "port", container, "8000/tcp"], text=True, timeout=10).strip()
             villa = "http://" + binding
             wait_health(client, villa)
             assert client.get(villa + "/openapi.json").status_code == 200
             assert client.post(villa + "/generate", json={"text":"hello"}).status_code == 401
-            with httpx.Client(timeout=40, trust_env=False) as llm:
+            with httpx.Client(timeout=110 if live else 40, trust_env=False) as llm:
                 response = llm.post(villa + "/generate", json={"text": "Say hello."},
                      headers={"Authorization": "Bearer " + villa_token})
                 if live:
