@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from core import app, db, initialize
 from worker import step
 from database_recovery import backup, restore
+from encrypted_recovery import encrypted_backup, encrypted_restore
 
 def main():
     source=os.environ["DATABASE_URL"]
@@ -60,7 +61,17 @@ def main():
                 conn.execute("INSERT INTO villa_circuit_breakers(job_id,state,failures,epoch,retry_at) VALUES (%s,'open',3,1,now()+interval '30 seconds')",(jid,))
             with tempfile.TemporaryDirectory() as tmp:
                 archive=Path(tmp)/"recovery.dump"
+                identity=Path(tmp)/"age-key"
+                wrong=Path(tmp)/"wrong-key"
+                recipients=Path(tmp)/"recipients"
+                for key in (identity,wrong):
+                    subprocess.run(["age-keygen","-o",str(key)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                recipients.write_text(subprocess.check_output(["age-keygen","-y",str(identity)],text=True))
+                encrypted=Path(tmp)/"recovery.age"
                 with patch.dict(os.environ,pg):
+                    encrypted_backup(encrypted,recipients)
+                    assert encrypted.stat().st_mode & 0o777==0o600
+                    assert encrypted.read_bytes().startswith(b"age-encryption.org/v1")
                     meta=backup(archive)
                     assert meta["bytes"]>0
                     assert archive.stat().st_mode & 0o777==0o600
@@ -80,7 +91,13 @@ def main():
                         pass
                     else:
                         raise AssertionError("Corrupt backup accepted")
-                    restore(archive)
+                    try:
+                        encrypted_restore(encrypted,wrong)
+                    except RuntimeError:
+                        pass
+                    else:
+                        raise AssertionError('Wrong identity accepted')
+                    encrypted_restore(encrypted,identity)
                     try:
                         restore(archive)
                     except ValueError:
@@ -108,6 +125,7 @@ def main():
                 subprocess.run(["git","clone","-q",str(bundle),str(clone)],check=True,timeout=20)
                 assert subprocess.check_output(["git","-C",str(clone),"rev-parse","HEAD"],text=True).strip()==original["git_sha"]
         print("REAL_POSTGRES_BACKUP_RESTORE_GATE=PASS")
+        print("REAL_AGE_ENCRYPTED_RECOVERY_GATE=PASS")
     finally:
         with psycopg.connect(source,autocommit=True) as conn:
             conn.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(target)))
