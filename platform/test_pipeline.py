@@ -97,3 +97,39 @@ def test_trusted_source_repair(monkeypatch):
         assert client.get("/villas/"+job,headers=headers).json()["state"]=="verified"
         event=client.get("/villas/"+job+"/events",headers=headers).json()
         assert any(x["agent_role"]=="trusted-repair" for x in event)
+
+
+def test_growth_pricing_ledger(monkeypatch):
+    initialize()
+    monkeypatch.setenv("CONTROL_TOKEN", secrets.token_hex(32))
+    monkeypatch.setenv("SWARM_PLANNER_MODE","blueprint")
+    headers={"Authorization":"Bearer "+os.environ["CONTROL_TOKEN"]}
+    with TestClient(app) as client:
+        r=client.post("/villas",headers=headers,json={"tenant":"ci",
+            "name":"growth-"+uuid.uuid4().hex,"objective":"Summarize text"})
+        assert r.status_code==202
+        job=r.json()["id"]
+        path="/villas/"+job+"/pricing-proposals"
+        data={"observation_id":str(uuid.uuid4()),"period_start":"2020-01-01T00:00:00Z",
+              "period_end":"2020-01-02T00:00:00Z","requests":1000,
+              "variable_cost_cents":100,"fixed_cost_cents":200,"included_requests":1000,
+              "target_margin_bps":5000,"fee_bps":300,"fee_fixed_cents":30,
+              "max_price_cents":1000,"visitors":100,"conversions":5,
+              "source_reference":"ci-test-fixture-not-revenue"}
+        assert client.post(path,json=data).status_code==401
+        assert client.post(path,json=data,headers=headers).status_code==409
+        for _ in range(3):
+            assert step()
+        r=client.post(path,json=data,headers=headers)
+        assert r.status_code==201
+        result=r.json()
+        p=result["proposal"]
+        assert p["estimated_cost_cents"]==300
+        assert p["estimated_margin_bps"]>=5000
+        assert p["conversion_bps"]==500 and p["published"] is False
+        assert client.post(path,json=data,headers=headers).json()==result
+        assert client.post(path,json={**data,"visitors":101},headers=headers).status_code==409
+        bad={**data,"observation_id":str(uuid.uuid4()),"max_price_cents":10}
+        assert client.post(path,json=bad,headers=headers).json()["proposal"]["status"]=="margin_infeasible"
+        assert len(client.get(path,headers=headers).json())==2
+        assert client.post(path,json={**data,"conversions":101},headers=headers).status_code==422
