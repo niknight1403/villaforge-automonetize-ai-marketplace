@@ -13,7 +13,9 @@ from pydantic import BaseModel, Field
 from psycopg.types.json import Jsonb
 from growth import PricingObservation, recommend
 
-app = FastAPI(title="AutoMonetizeSuite control API", version="0.1.0")
+app = FastAPI(title="AutoMonetizeSuite control API", version="0.2.0")
+from billing import router as billing_router
+app.include_router(billing_router)
 PUBLIC = "id,tenant,name,objective,state,git_sha,attempts,error_code,created_at,updated_at"
 
 
