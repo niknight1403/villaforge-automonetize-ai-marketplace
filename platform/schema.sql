@@ -65,3 +65,14 @@ CREATE TABLE IF NOT EXISTS billing_usage (
  PRIMARY KEY(tenant,request_id)
 );
 CREATE INDEX IF NOT EXISTS billing_usage_period ON billing_usage(tenant,created_at);
+
+CREATE TABLE IF NOT EXISTS villa_api_keys (
+ id uuid PRIMARY KEY,
+ job_id uuid NOT NULL REFERENCES villa_jobs(id),
+ key_hash text NOT NULL UNIQUE,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ revoked_at timestamptz
+);
+ALTER TABLE billing_usage ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'operator';
+ALTER TABLE billing_usage ADD COLUMN IF NOT EXISTS outcome text NOT NULL DEFAULT 'reserved';
+ALTER TABLE billing_usage ADD COLUMN IF NOT EXISTS job_id uuid REFERENCES villa_jobs(id);
