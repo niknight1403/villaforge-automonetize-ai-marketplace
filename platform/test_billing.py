@@ -194,3 +194,31 @@ def test_revenue_summary_database(monkeypatch):
         assert result["test_gross_arr_cents"]==14400
         assert result["live_revenue_cents"] is None
         assert result["mrr_cents"] is None and result["arr_cents"] is None
+
+
+def test_control_center_real_database(monkeypatch):
+    from datetime import datetime,timezone,timedelta
+    import os
+    initialize()
+    monkeypatch.setenv("CONTROL_TOKEN",secrets.token_hex(32))
+    headers={"Authorization":"Bearer "+os.environ["CONTROL_TOKEN"]}
+    body={"id":str(uuid.uuid4()),"incurred_on":datetime.now(timezone.utc).date().isoformat(),
+          "category":"compute","amount_cents":135,"source_reference":"ci-fixture-"+uuid.uuid4().hex}
+    with TestClient(app) as client:
+        assert client.get("/control/snapshot").status_code==401
+        before=client.get("/control/snapshot",headers=headers).json()
+        assert client.post("/control/costs",json=body).status_code==401
+        result=client.post("/control/costs",json=body,headers=headers)
+        assert result.status_code==201
+        assert client.post("/control/costs",json=body,headers=headers).json()==result.json()
+        assert client.post("/control/costs",json={**body,"amount_cents":136},headers=headers).status_code==409
+        assert client.post("/control/costs",json={**body,"id":str(uuid.uuid4())},headers=headers).status_code==409
+        assert client.post("/control/costs",json={**body,"incurred_on":(datetime.now(timezone.utc).date()+timedelta(days=1)).isoformat()},headers=headers).status_code==422
+        after=client.get("/control/snapshot",headers=headers).json()
+        assert after["recorded_cost_cents"]==(before["recorded_cost_cents"] or 0)+135
+        assert after["live_revenue_cents"] is None and after["actual_margin_bps"] is None
+        page=client.get("/control/dashboard")
+        assert page.status_code==200 and "Revenue Control Center" in page.text
+        assert "frame-ancestors 'none'" in page.headers["Content-Security-Policy"]
+        assert client.get("/control/dashboard.js").status_code==200
+        assert client.get("/control/dashboard.css").status_code==200
