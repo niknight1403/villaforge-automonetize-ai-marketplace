@@ -25,9 +25,12 @@ def validate(evidence,results,sha,head,run_id,run_attempt,event):
     evidence=Path(evidence)
     if {p.name for p in evidence.iterdir()}!=FILES|{"SHA256SUMS"}:
         raise ValueError("Unexpected or missing evidence files")
+    manifest=evidence/"SHA256SUMS"
+    if not manifest.is_file() or manifest.is_symlink():
+        raise ValueError("Invalid checksum manifest file")
     declared={}
-    for line in (evidence/"SHA256SUMS").read_text().splitlines():
-        match=re.fullmatch(r"([a-f0-9]{64})  ([a-z.\-]+)",line)
+    for line in manifest.read_text().splitlines():
+        match=re.fullmatch(r"([a-f0-9]{64})  ([a-z0-9.\-]+)",line)
         if not match or match[2] not in FILES or match[2] in declared:
             raise ValueError("Invalid checksum manifest")
         declared[match[2]]=match[1]
