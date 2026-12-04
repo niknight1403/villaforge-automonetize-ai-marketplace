@@ -117,7 +117,7 @@ def main():
             if live:
                 tenant="ci-"+uid
                 gateway_env=dict(env,GATEWAY_ENABLED="1",GATEWAY_VILLA_ID=job,
-                    GATEWAY_VILLA_URL=villa,GATEWAY_VILLA_TOKEN=villa_token,GATEWAY_ALLOW_LOOPBACK="1")
+                    GATEWAY_VILLA_URL=villa,GATEWAY_VILLA_TOKEN=villa_token,GATEWAY_ALLOW_LOOPBACK="1",GATEWAY_REQUESTS_PER_MINUTE="1")
                 gateway=subprocess.Popen([sys.executable,"-m","uvicorn","public_gateway:app",
                     "--host","127.0.0.1","--port","18084"],env=gateway_env)
                 gbase="http://127.0.0.1:18084"
@@ -139,6 +139,7 @@ def main():
                 with db() as conn:
                     row=conn.execute("SELECT source,outcome,units FROM billing_usage WHERE tenant=%s AND request_id=%s",(tenant,rid)).fetchone()
                     assert row=={"source":"inference","outcome":"succeeded","units":1}
+                assert client.post(path,headers=auth,json={"text":"hello"}).status_code==429
                 resp=client.post(base+"/billing/usage",headers=headers,json={
                     "tenant":tenant,"units":99,"request_id":str(uuid.uuid4())})
                 resp.raise_for_status()
