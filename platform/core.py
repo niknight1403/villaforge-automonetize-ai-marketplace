@@ -26,6 +26,8 @@ app.include_router(control_router)
 from telemetry import Observe, router as metrics_router
 app.include_router(metrics_router)
 app.add_middleware(Observe)
+from observability import TraceHTTP
+app.add_middleware(TraceHTTP)
 from identity import router as identity_router
 app.include_router(identity_router)
 PUBLIC = "id,tenant,name,objective,state,git_sha,attempts,error_code,created_at,updated_at"
