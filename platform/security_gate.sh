@@ -31,7 +31,7 @@ docker build --pull --platform "$platform" -t ams-villa-security-ci:local "$work
 docker save ams-villa-security-ci:local -o "$work/villa.tar"
 for image in ams-security-ci:local ams-villa-security-ci:local; do
   test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = "$platform"
-  docker run --rm --platform "$platform" --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges --entrypoint python "$image" -c 'import os,platform,sys; assert os.getuid()==10001; assert platform.machine()==sys.argv[1]' "$machine"
+  docker run --rm --platform "$platform" --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges --entrypoint python "$image" -c 'import os,platform,sys,stat; from pathlib import Path; assert os.getuid()==10001; assert platform.machine()==sys.argv[1]; paths=[p for p in Path("/app").iterdir() if p.is_file()]; assert paths; assert all(p.stat().st_uid==0 and stat.S_IMODE(p.stat().st_mode)==0o444 and os.access(p,os.R_OK) and not os.access(p,os.W_OK) for p in paths)' "$machine"
 done
 docker run --rm --platform "$platform" --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges --entrypoint python ams-security-ci:local -c 'from core import app; from fastapi.testclient import TestClient; assert TestClient(app).get("/live").json()=={"status":"ok"}'
 docker run --rm --platform "$platform" --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges --entrypoint python ams-villa-security-ci:local -c 'from service import app; from fastapi.testclient import TestClient; assert TestClient(app).get("/health").json()=={"status":"ok"}; assert TestClient(app).post("/generate",json={"text":"hello"}).status_code==503'
