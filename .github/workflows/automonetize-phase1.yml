@@ -41,7 +41,7 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements.txt
       - run: python -m compileall -q core.py blueprint.py worker.py scheduler.py swarm.py growth.py release_villa.py provision_villa.py
-      - run: pytest -q test_pipeline.py test_release_villa.py test_billing.py test_identity.py test_resilience.py test_heartbeat.py
+      - run: pytest -q test_pipeline.py test_release_villa.py test_billing.py test_identity.py test_resilience.py test_heartbeat.py test_release_evidence.py
       - run: docker build -t automonetize-phase1 .
       - run: test "$(docker run --rm automonetize-phase1 id -u)" = 10001
       - run: python smoke_deployment.py
@@ -141,7 +141,43 @@ jobs:
       - run: bash security_gate.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: security-evidence-${{ github.sha }}
+          name: security-evidence-${{ github.sha }}-${{ github.run_attempt }}
           path: platform/security-evidence/
+          if-no-files-found: error
+          retention-days: 7
+  release-evidence:
+    needs: [integration, kubernetes, monitoring-browser, database-recovery, security-audit]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every gate to succeed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 -c 'import json,os,sys; r=json.loads(os.environ["RESULTS"]); sys.exit(0 if len(r)==5 and all(v["result"]=="success" for v in r.values()) else 1)'
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: security-evidence-${{ github.sha }}-${{ github.run_attempt }}
+          path: candidate-evidence
+      - name: Validate exact commit and evidence
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          TESTED_SHA: ${{ github.sha }}
+          SOURCE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python platform/release_evidence.py --evidence candidate-evidence \
+            --results "$(python -c 'import json,os; print(json.dumps({k:v["result"] for k,v in json.loads(os.environ["RESULTS"]).items()}))')" \
+            --sha "$TESTED_SHA" --head "$SOURCE_HEAD" --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" --event "$GITHUB_EVENT_NAME" \
+            --output candidate-evidence/release-candidate.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-candidate-${{ github.sha }}-${{ github.run_attempt }}
+          path: candidate-evidence/
           if-no-files-found: error
           retention-days: 7
