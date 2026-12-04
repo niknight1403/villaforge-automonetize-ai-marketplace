@@ -1,0 +1,133 @@
+"""Disposable kind cluster acceptance; never target a production context."""
+import json
+import secrets
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+import httpx
+
+CONTEXT = "kind-automonetize-ci"
+NS = "automonetize-ci"
+
+def cmd(*args, **kwargs):
+    return subprocess.run(args, check=True, timeout=300, **kwargs)
+
+def kube(*args, **kwargs):
+    return cmd("kubectl","--context",CONTEXT,"-n",NS,*args,**kwargs)
+
+def apply(resource):
+    kube("apply","-f","-",input=json.dumps(resource),text=True,
+         stdout=subprocess.DEVNULL)
+
+def resource(kind, name, spec, api="v1"):
+    return {"apiVersion":api,"kind":kind,"metadata":{"name":name},"spec":spec}
+
+def wait_http(client, url, process):
+    for _ in range(60):
+        if process.poll() is not None:
+            raise RuntimeError("Port forward exited")
+        try:
+            r=client.get(url+"/health")
+            if r.status_code==200 and r.json()["status"]=="ok":
+                return
+        except (httpx.HTTPError,ValueError,KeyError):
+            pass
+        time.sleep(1)
+    raise RuntimeError("HTTP readiness timeout")
+
+def forward(service, port):
+    return subprocess.Popen(["kubectl","--context",CONTEXT,"-n",NS,"port-forward",
+                             "svc/"+service,str(port)+":8000","--address","127.0.0.1"],
+                            stdout=subprocess.DEVNULL)
+
+def main():
+    password=secrets.token_hex(24)
+    token=secrets.token_hex(32)
+    villa_token=secrets.token_hex(32)
+    cmd("kubectl","--context",CONTEXT,"create","namespace",NS)
+    apply({"apiVersion":"v1","kind":"Secret","metadata":{"name":"automonetize-runtime"},
+           "stringData":{"POSTGRES_PASSWORD":password,"CONTROL_TOKEN":token,
+                         "DATABASE_URL":"postgresql://villas:"+password+"@postgres:5432/villas",
+                         "VILLA_TOKEN":villa_token}})
+    apply(resource("Service","postgres",{"selector":{"app":"postgres"},
+                                         "ports":[{"port":5432}]}))
+    pg={"name":"postgres","image":"postgres:16","env":[
+        {"name":"POSTGRES_USER","value":"villas"},{"name":"POSTGRES_DB","value":"villas"},
+        {"name":"POSTGRES_PASSWORD","valueFrom":{"secretKeyRef":{
+            "name":"automonetize-runtime","key":"POSTGRES_PASSWORD"}}}],
+        "readinessProbe":{"exec":{"command":["pg_isready","-U","villas","-d","villas"]},
+                          "periodSeconds":3},"resources":{"limits":{"memory":"512Mi","cpu":"1"}}}
+    apply(resource("Deployment","postgres",{"replicas":1,"selector":{"matchLabels":{"app":"postgres"}},
+        "template":{"metadata":{"labels":{"app":"postgres"}},"spec":{
+            "automountServiceAccountToken":False,"containers":[pg]}}},"apps/v1"))
+    kube("rollout","status","deployment/postgres","--timeout=180s")
+    cmd("helm","--kube-context",CONTEXT,"-n",NS,"upgrade","--install","suite",
+        "helm/automonetize","--atomic","--timeout","4m")
+    for role in ("api","worker","scheduler"):
+        kube("rollout","status","deployment/suite-"+role,"--timeout=120s")
+    forwards=[]
+    try:
+        p=forward("suite-api",18082)
+        forwards.append(p)
+        with httpx.Client(timeout=5,trust_env=False) as client,tempfile.TemporaryDirectory() as tmp:
+            base="http://127.0.0.1:18082"
+            wait_http(client,base,p)
+            headers={"Authorization":"Bearer "+token}
+            r=client.post(base+"/villas",headers=headers,json={
+                "tenant":"ci","name":"kubernetes-smoke","objective":"Summarize text"})
+            r.raise_for_status()
+            job=r.json()["id"]
+            for _ in range(90):
+                r=client.get(base+"/villas/"+job,headers=headers)
+                r.raise_for_status()
+                if r.json()["state"]=="verified":
+                    break
+                if r.json()["state"]=="failed":
+                    raise RuntimeError("Kubernetes worker failed")
+                time.sleep(1)
+            else:
+                raise RuntimeError("Kubernetes worker timed out")
+            r=client.get(base+"/villas/"+job+"/artifact",headers=headers)
+            r.raise_for_status()
+            bundle=Path(tmp)/"villa.bundle"
+            bundle.write_bytes(r.content)
+            cmd("git","clone",str(bundle),str(Path(tmp)/"villa"))
+            cmd("docker","build","-t","automonetize-generated:ci",str(Path(tmp)/"villa"))
+            cmd("kind","load","docker-image","automonetize-generated:ci","--name","automonetize-ci")
+            label={"app":"generated-villa"}
+            container={"name":"villa","image":"automonetize-generated:ci","imagePullPolicy":"Never",
+                       "ports":[{"containerPort":8000}],"env":[{"name":"VILLA_TOKEN",
+                        "valueFrom":{"secretKeyRef":{"name":"automonetize-runtime","key":"VILLA_TOKEN"}}}],
+                       "securityContext":{"allowPrivilegeEscalation":False,"readOnlyRootFilesystem":True,
+                                           "capabilities":{"drop":["ALL"]}},
+                       "resources":{"requests":{"cpu":"50m","memory":"64Mi"},
+                                    "limits":{"cpu":"1","memory":"256Mi"}},
+                       "readinessProbe":{"httpGet":{"path":"/health","port":8000}}}
+            apply(resource("Deployment","generated-villa",{"replicas":1,"selector":{"matchLabels":label},
+                "template":{"metadata":{"labels":label},"spec":{"automountServiceAccountToken":False,
+                    "securityContext":{"runAsNonRoot":True,"runAsUser":10001,
+                                       "seccompProfile":{"type":"RuntimeDefault"}},
+                    "containers":[container]}}},"apps/v1"))
+            apply(resource("Service","generated-villa",{"selector":label,"ports":[{"port":8000}]}))
+            kube("rollout","status","deployment/generated-villa","--timeout=180s")
+            p=forward("generated-villa",18083)
+            forwards.append(p)
+            base="http://127.0.0.1:18083"
+            wait_http(client,base,p)
+            assert client.get(base+"/openapi.json").status_code==200
+            assert client.post(base+"/generate",json={"text":"hello"}).status_code==401
+            assert client.post(base+"/generate",json={"text":"hello"},
+                headers={"Authorization":"Bearer "+villa_token}).status_code==503
+            print("KUBERNETES_HTTP_GATE=PASS; LIVE_LLM_GATE=NOT_RUN")
+    finally:
+        for p in forwards:
+            p.terminate()
+            try:
+                p.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+
+if __name__=="__main__":
+    main()
