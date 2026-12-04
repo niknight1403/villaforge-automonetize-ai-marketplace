@@ -7,6 +7,8 @@ import uuid
 from urllib.parse import urlsplit
 
 import httpx
+from observability import span, trace_headers
+from opentelemetry.trace import SpanKind, Status, StatusCode
 from fastapi import APIRouter, Header, HTTPException, Response
 from pydantic import BaseModel, Field
 from billing import allowance, database, operator
@@ -81,8 +83,12 @@ def generate(job_id:uuid.UUID,body:Input,authorization:str|None=Header(default=N
     outcome="failed"
     try:
         with httpx.Client(timeout=100,follow_redirects=False,trust_env=False) as client:
-            response=client.post(url,json={"text":body.text},headers={"Authorization":"Bearer "+token})
-            response.raise_for_status()
+            with span("villa.inference",SpanKind.CLIENT) as call:
+                response=client.post(url,json={"text":body.text},headers={"Authorization":"Bearer "+token,**trace_headers()})
+                call.set_attribute("http.response.status_code",response.status_code)
+                if response.status_code>=400:
+                    call.set_status(Status(StatusCode.ERROR))
+                response.raise_for_status()
             output=response.json()["output"]
             if not isinstance(output,str) or not output.strip():
                 raise ValueError("Invalid output")
