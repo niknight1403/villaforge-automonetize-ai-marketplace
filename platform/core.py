@@ -16,8 +16,9 @@ from growth import PricingObservation, recommend
 app = FastAPI(title="AutoMonetizeSuite control API", version="0.2.0")
 from billing import router as billing_router
 app.include_router(billing_router)
-from gateway import router as gateway_router
+from gateway import router as gateway_router, public_router
 app.include_router(gateway_router)
+app.include_router(public_router)
 from payg import router as payg_router
 app.include_router(payg_router)
 from control_center import router as control_router
