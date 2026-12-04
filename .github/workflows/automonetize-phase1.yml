@@ -176,7 +176,7 @@ jobs:
     needs: [integration, kubernetes, monitoring-browser, database-recovery, security-audit, security-arm64]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - name: Require every gate to succeed
         env:
@@ -209,6 +209,14 @@ jobs:
             --sha "$TESTED_SHA" --head "$SOURCE_HEAD" --run-id "$GITHUB_RUN_ID" \
             --run-attempt "$GITHUB_RUN_ATTEMPT" --event "$GITHUB_EVENT_NAME" \
             --output candidate-evidence/release-candidate.json
+      - name: Verify real candidate signature with ephemeral key
+        env:
+          TESTED_SHA: ${{ github.sha }}
+        run: |
+          pip install -r platform/requirements.txt
+          python platform/release_signing.py self-test --candidate candidate-evidence/release-candidate.json \
+            --amd64 candidate-evidence/amd64 --arm64 candidate-evidence/arm64 \
+            --expected-sha "$TESTED_SHA" --expected-run "$GITHUB_RUN_ID" --expected-attempt "$GITHUB_RUN_ATTEMPT"
       - uses: actions/upload-artifact@v4
         with:
           name: release-candidate-${{ github.sha }}-${{ github.run_attempt }}
