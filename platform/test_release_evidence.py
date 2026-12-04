@@ -93,3 +93,22 @@ def test_arm64_failure_blocks_candidate(tmp_path):
     results["security-arm64"]="failure"
     with pytest.raises(ValueError):
         validate(tmp_path,results,"a"*40,"a"*40,"1","1","push")
+
+
+def test_exact_audited_archive_bytes(tmp_path):
+    import gzip
+    results=fixture(tmp_path)
+    arm=tmp_path.parent/(tmp_path.name+"-arm64")
+    for folder in (tmp_path,arm):
+        (folder/"archives").mkdir()
+        for name in ("control","villa"):
+            payload=(name+"-archive-fixture").encode()
+            (folder/"archives"/(name+".tar.gz")).write_bytes(gzip.compress(payload))
+            (folder/(name+".image-archive.sha256")).write_text(hashlib.sha256(payload).hexdigest()+"\n")
+        (folder/"SHA256SUMS").write_text("".join(hashlib.sha256((folder/name).read_bytes()).hexdigest()+"  "+name+"\n" for name in sorted(FILES)))
+    result=validate_both(tmp_path,results,"a"*40,"a"*40,"1","1","push",arm,True)
+    assert result["archives_verified"]
+    assert result["images"]["amd64"]["control"]["compressed_bytes"]>0
+    (arm/"archives"/"villa.tar.gz").write_bytes(gzip.compress(b"tampered"))
+    with pytest.raises(ValueError,match="Audited archive checksum mismatch"):
+        validate_both(tmp_path,results,"a"*40,"a"*40,"1","1","push",arm,True)
