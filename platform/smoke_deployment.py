@@ -50,6 +50,7 @@ def main():
     api = subprocess.Popen([sys.executable, "-m", "uvicorn", "core:app",
                             "--host", "127.0.0.1", "--port", "18081"], env=env)
     worker = subprocess.Popen([sys.executable, "worker.py"], env=worker_env)
+    gateway = None
     try:
         with httpx.Client(timeout=5, trust_env=False) as client, tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -57,7 +58,7 @@ def main():
             wait_health(client, base, api)
             headers = {"Authorization": "Bearer " + control_token}
             r = client.post(base + "/villas", headers=headers, json={
-                "tenant": "ci", "name": "network-" + uid,
+                "tenant": "ci-" + uid, "name": "network-" + uid,
                 "objective": "Respond to the user concisely."})
             r.raise_for_status()
             job = r.json()["id"]
@@ -113,10 +114,41 @@ def main():
                     assert response.status_code == 503
                     print("LIVE_LLM_GATE=NOT_RUN; missing-route failure verified")
             print("REAL_HTTP_DOCKER_GATE=PASS")
+            if live:
+                tenant="ci-"+uid
+                gateway_env=dict(env,GATEWAY_ENABLED="1",GATEWAY_VILLA_ID=job,
+                    GATEWAY_VILLA_URL=villa,GATEWAY_VILLA_TOKEN=villa_token,GATEWAY_ALLOW_LOOPBACK="1")
+                gateway=subprocess.Popen([sys.executable,"-m","uvicorn","core:app",
+                    "--host","127.0.0.1","--port","18084"],env=gateway_env)
+                gbase="http://127.0.0.1:18084"
+                wait_health(client,gbase,gateway)
+                issued=client.post(base+"/villas/"+job+"/api-keys",headers=headers)
+                issued.raise_for_status()
+                key=issued.json()
+                auth={"Authorization":"Bearer "+key["api_key"]}
+                path=gbase+"/gateway/villas/"+job+"/generate"
+                assert client.post(path,json={"text":"hello"}).status_code==401
+                with httpx.Client(timeout=110,trust_env=False) as g:
+                    resp=g.post(path,headers=auth,json={"text":"Say hello."})
+                    resp.raise_for_status()
+                    assert resp.json()["output"].strip()
+                    rid=resp.json()["request_id"]
+                with db() as conn:
+                    row=conn.execute("SELECT source,outcome,units FROM billing_usage WHERE tenant=%s AND request_id=%s",(tenant,rid)).fetchone()
+                    assert row=={"source":"inference","outcome":"succeeded","units":1}
+                resp=client.post(base+"/billing/usage",headers=headers,json={
+                    "tenant":tenant,"units":99,"request_id":str(uuid.uuid4())})
+                resp.raise_for_status()
+                assert client.post(path,headers=auth,json={"text":"hello"}).status_code==402
+                assert client.delete(base+"/villas/"+job+"/api-keys/"+key["id"],headers=headers).status_code==204
+                assert client.post(path,headers=auth,json={"text":"hello"}).status_code==401
+                print("REAL_GATEWAY_METERING_PAYWALL_GATE=PASS")
     finally:
         subprocess.run(["docker", "rm", "-f", container], capture_output=True, timeout=15)
         subprocess.run(["docker", "image", "rm", image], capture_output=True, timeout=15)
-        for process in (api, worker):
+        for process in (api, worker, gateway):
+            if process is None:
+                continue
             process.terminate()
             try:
                 process.wait(timeout=10)
