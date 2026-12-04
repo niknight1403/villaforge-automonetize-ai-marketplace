@@ -18,6 +18,8 @@ from billing import router as billing_router
 app.include_router(billing_router)
 from gateway import router as gateway_router
 app.include_router(gateway_router)
+from payg import router as payg_router
+app.include_router(payg_router)
 PUBLIC = "id,tenant,name,objective,state,git_sha,attempts,error_code,created_at,updated_at"
 
 
