@@ -22,9 +22,10 @@ def verify_and_package(source):
         (path / "service.py").write_text(source)
         (path / "observability.py").write_text(Path(__file__).with_name("observability.py").read_text())
         (path / "requirements.txt").write_text(
-            "fastapi==0.115.12\\nuvicorn==0.34.2\\nhttpx==0.28.1\\nopentelemetry-sdk==1.32.0\\nopentelemetry-exporter-otlp-proto-http==1.32.0\\n".replace("\\n", "\n"))
+            "fastapi==0.165.1\\nstarlette==1.6.0\\nuvicorn==0.34.2\\nhttpx==0.28.1\\nopentelemetry-sdk==1.45.3\\nopentelemetry-exporter-otlp-proto-http==1.45.3\\n".replace("\\n", "\n"))
         (path / "Dockerfile").write_text(
-            "FROM python:3.12-slim\n"
+            "FROM python:3.12.16-alpine3.24\n"
+            "RUN apk upgrade --no-cache\n"
             "WORKDIR /app\n"
             "COPY requirements.txt .\n"
             "RUN pip install --no-cache-dir -r requirements.txt\n"
