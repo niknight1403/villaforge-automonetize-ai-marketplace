@@ -122,7 +122,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: sudo apt-get update && sudo apt-get install -y postgresql-client-16
+      - run: sudo apt-get update && sudo apt-get install -y postgresql-client-16 age
       - run: pip install -r requirements.txt
       - run: python recovery_smoke.py
       - run: python load_smoke.py
