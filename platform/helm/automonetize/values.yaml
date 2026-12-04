@@ -1,0 +1,6 @@
+image: automonetize-phase1:ci
+imagePullPolicy: IfNotPresent
+existingSecret: automonetize-runtime
+apiReplicas: 2
+workerReplicas: 2
+plannerMode: blueprint
