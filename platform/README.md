@@ -13,3 +13,9 @@ Run pytest -q test_pipeline.py against an isolated real PostgreSQL database.
 Control token is operator-only; tenant JWT/keys and tenant isolation are Phase 3 gates.
 Production Helm/Kubernetes, scheduler, full LLM swarm, repair loop, and real deployment remain Phase 1 blockers.
 Do not expose this service publicly or merge based on blueprint verification alone.
+
+## Network deployment acceptance
+
+Run `python smoke_deployment.py` from platform with a reachable isolated PostgreSQL and Docker daemon. The test starts the actual HTTP API and worker, submits a job, fetches and clones the Git bundle, builds its image, starts a hardened container on loopback, and tests health, OpenAPI and authentication. Without a configured model the authorized inference must return 503; this is explicitly NOT a live model pass.
+
+For live inference set RUN_LIVE_LLM=1 and inject APPROVED_LLM_URL, APPROVED_LLM_KEY and APPROVED_LLM_MODEL through the environment for an owner-approved free route. Never pass secrets as command-line values or commit them. The test makes one bounded inference and fails on missing configuration, HTTP errors or empty output. This does not deploy to production or verify Kubernetes.
