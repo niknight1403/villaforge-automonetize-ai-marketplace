@@ -43,6 +43,7 @@ def test_customer_identity_and_database_permissions(monkeypatch,tmp_path):
                 assert admin.post("/identities",headers=headers,json={"tenant":tenant,"subject":subject}).status_code==201
                 with db() as conn:
                     conn.execute("INSERT INTO villa_jobs(id,tenant,name,objective,state) VALUES (%s,%s,%s,'identity fixture','queued')",(uuid.uuid4(),tenant,tenant))
+                    conn.execute("INSERT INTO billing_usage(tenant,request_id,units) VALUES (%s,%s,1)",(tenant,uuid.uuid4()))
             assert admin.post("/identities",headers=headers,json={"tenant":b,"subject":sa}).status_code==409
             now=int(time.time())
             claims={"iss":issuer,"aud":audience,"sub":sa,"iat":now,"exp":now+300,"token_use":"access","tenant":b}
@@ -61,6 +62,19 @@ def test_customer_identity_and_database_permissions(monkeypatch,tmp_path):
             assert [v["name"] for v in customer.get("/customer/villas",headers=auth(sub=sb)).json()]==[b]
             assert customer.get("/control/snapshot",headers=headers).status_code==404
             with psycopg.connect(url) as conn:
+                # Query without a WHERE clause to test the database policy itself.
+                for table in ("villa_jobs","billing_accounts","billing_usage","tenant_identities"):
+                    assert conn.execute(sql.SQL("SELECT tenant FROM {}").format(sql.Identifier(table))).fetchall()==[]
+                conn.execute("SELECT set_config('ams.customer_issuer',%s,true),set_config('ams.customer_subject',%s,true)",(issuer,sa))
+                assert conn.execute("SELECT tenant FROM villa_jobs").fetchall()==[(a,)]
+                assert conn.execute("SELECT tenant FROM billing_accounts").fetchall()==[(a,)]
+                assert conn.execute("SELECT tenant FROM tenant_identities").fetchall()==[(a,)]
+                assert conn.execute("SELECT tenant FROM billing_usage").fetchall()==[(a,)]
+                assert conn.execute("SELECT tenant FROM billing_usage WHERE tenant=%s",(b,)).fetchall()==[]
+                assert conn.execute("SELECT tenant FROM villa_jobs WHERE tenant=%s",(b,)).fetchall()==[]
+                conn.commit()
+                assert conn.execute("SELECT tenant FROM villa_jobs").fetchall()==[]
+                conn.rollback()
                 with pytest.raises(psycopg.errors.InsufficientPrivilege):
                     conn.execute("SELECT stripe_customer FROM billing_accounts")
                 conn.rollback()
@@ -75,6 +89,10 @@ def test_customer_identity_and_database_permissions(monkeypatch,tmp_path):
             monkeypatch.setenv("CUSTOMER_DATABASE_URL",url)
             assert admin.post("/identities/revoke",headers=headers,json={"tenant":a,"subject":sa}).status_code==204
             assert customer.get("/customer/me",headers=auth()).status_code==403
+            with psycopg.connect(url) as conn:
+                conn.execute("SELECT set_config('ams.customer_issuer',%s,true),set_config('ams.customer_subject',%s,true)",(issuer,sa))
+                assert conn.execute("SELECT tenant FROM villa_jobs").fetchall()==[]
+                assert conn.execute("SELECT tenant FROM billing_usage").fetchall()==[]
     finally:
         with db() as conn:
             conn.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(login)))
