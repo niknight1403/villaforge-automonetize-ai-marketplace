@@ -118,10 +118,13 @@ def main():
                 tenant="ci-"+uid
                 gateway_env=dict(env,GATEWAY_ENABLED="1",GATEWAY_VILLA_ID=job,
                     GATEWAY_VILLA_URL=villa,GATEWAY_VILLA_TOKEN=villa_token,GATEWAY_ALLOW_LOOPBACK="1")
-                gateway=subprocess.Popen([sys.executable,"-m","uvicorn","core:app",
+                gateway=subprocess.Popen([sys.executable,"-m","uvicorn","public_gateway:app",
                     "--host","127.0.0.1","--port","18084"],env=gateway_env)
                 gbase="http://127.0.0.1:18084"
                 wait_health(client,gbase,gateway)
+                for private_path in ("/control/snapshot","/billing/revenue-summary","/villas/"+job,"/openapi.json"):
+                    assert client.get(gbase+private_path,headers=headers).status_code==404
+                assert client.post(gbase+"/billing/checkout",headers=headers,json={"tenant":tenant}).status_code==404
                 issued=client.post(base+"/villas/"+job+"/api-keys",headers=headers)
                 issued.raise_for_status()
                 key=issued.json()
