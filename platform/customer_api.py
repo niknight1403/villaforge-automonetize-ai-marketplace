@@ -7,6 +7,8 @@ from fastapi import FastAPI, Header, HTTPException, Response
 from identity import verify_token
 
 app=FastAPI(title="AutoMonetize Customer API",docs_url=None,redoc_url=None,openapi_url=None)
+from observability import TraceHTTP
+app.add_middleware(TraceHTTP)
 
 @contextmanager
 def customer_db():
