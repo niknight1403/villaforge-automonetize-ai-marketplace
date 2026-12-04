@@ -56,12 +56,14 @@ if [ "$status" -ne 0 ]; then
   echo REAL_DEPENDENCY_CONTAINER_SECURITY_GATE=FAIL
   exit 1
 fi
+for archive in control villa; do
+  gzip -n -c "$work/$archive.tar" > "$work/$archive.tar.gz"
+  test "$(gzip -dc "$work/$archive.tar.gz" | sha256sum | awk '{print $1}')" = "$(cat "$evidence/$archive.image-archive.sha256")"
+done
+echo "REAL_AUDITED_ARCHIVE_ROUNDTRIP_GATE=$arch:PASS"
 if [ "${AMS_RETAIN_ARCHIVES:-0}" = "1" ]; then
   mkdir -p "$evidence/archives"
-  for archive in control villa; do
-    gzip -n -c "$work/$archive.tar" > "$evidence/archives/$archive.tar.gz"
-    test "$(gzip -dc "$evidence/archives/$archive.tar.gz" | sha256sum | awk '{print $1}')" = "$(cat "$evidence/$archive.image-archive.sha256")"
-  done
+  mv "$work/control.tar.gz" "$work/villa.tar.gz" "$evidence/archives/"
 fi
 echo REAL_DEPENDENCY_CONTAINER_SECURITY_GATE=PASS
 echo "REAL_CONTAINER_ARCHITECTURE_GATE=$arch:PASS"
