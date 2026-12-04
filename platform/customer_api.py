@@ -21,10 +21,14 @@ def customer_db():
         check=conn.execute("SELECT has_table_privilege(current_user,'villa_jobs','INSERT,UPDATE,DELETE') AS writes,has_column_privilege(current_user,'billing_accounts','stripe_customer','SELECT') AS secrets").fetchone()
         if check["writes"] or check["secrets"]:
             raise HTTPException(503,"Excessive customer database privileges")
+        active=conn.execute("SELECT row_security_active('public.tenant_identities') AND row_security_active('public.villa_jobs') AND row_security_active('public.billing_accounts') AND row_security_active('public.billing_usage') AS active").fetchone()
+        if not active["active"]:
+            raise HTTPException(503,"Customer row security not active")
         yield conn
 
 def tenant_for(conn,authorization):
     issuer,subject=verify_token(authorization)
+    conn.execute("SELECT set_config('ams.customer_issuer',%s,true), set_config('ams.customer_subject',%s,true)",(issuer,subject))
     row=conn.execute("SELECT tenant FROM tenant_identities WHERE issuer=%s AND subject=%s AND revoked_at IS NULL",(issuer,subject)).fetchone()
     if not row:
         raise HTTPException(403,"Identity not assigned")
