@@ -41,3 +41,27 @@ CREATE TABLE IF NOT EXISTS villa_pricing_proposals (
  created_at timestamptz NOT NULL DEFAULT now(),
  PRIMARY KEY(job_id,observation_id)
 );
+
+CREATE TABLE IF NOT EXISTS billing_accounts (
+ tenant text PRIMARY KEY,
+ stripe_customer text UNIQUE,
+ stripe_subscription text UNIQUE,
+ status text NOT NULL DEFAULT 'free',
+ price_id text,
+ checkout_url text,
+ checkout_id text,
+ updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS billing_events (
+ event_id text PRIMARY KEY,
+ event_type text NOT NULL,
+ received_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS billing_usage (
+ tenant text NOT NULL REFERENCES billing_accounts(tenant),
+ request_id uuid NOT NULL,
+ units integer NOT NULL CHECK(units > 0),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(tenant,request_id)
+);
+CREATE INDEX IF NOT EXISTS billing_usage_period ON billing_usage(tenant,created_at);
