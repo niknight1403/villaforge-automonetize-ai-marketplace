@@ -285,8 +285,10 @@ def sync_subscription(conn,account,sid):
         period_end=datetime.fromtimestamp(end,timezone.utc) if isinstance(end,int) else None
     except (ValueError,OverflowError,OSError):
         raise HTTPException(502,"Invalid subscription period") from None
-    conn.execute("UPDATE billing_accounts SET stripe_subscription=%s,status=%s,price_id=%s,subscription_synced_at=now(),cancel_at_period_end=%s,current_period_end=%s,updated_at=now() WHERE tenant=%s",
-                 (sid,status,pid,sub.get("cancel_at_period_end") is True,period_end,account["tenant"]))
+    from revenue import recurring_metadata
+    metadata=recurring_metadata(sub)
+    conn.execute("UPDATE billing_accounts SET stripe_subscription=%s,status=%s,price_id=%s,subscription_synced_at=now(),cancel_at_period_end=%s,current_period_end=%s,recurring_amount_cents=%s,recurring_currency=%s,recurring_interval=%s,recurring_interval_count=%s,recurring_discounted=%s,updated_at=now() WHERE tenant=%s",
+                 (sid,status,pid,sub.get("cancel_at_period_end") is True,period_end,*metadata,account["tenant"]))
     return {"subscription_status":status,"cancel_at_period_end":sub.get("cancel_at_period_end") is True,
             "current_period_end":period_end}
 
