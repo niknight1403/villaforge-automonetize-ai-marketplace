@@ -209,7 +209,8 @@ def reconcile_event(event):
 
 def allowance(row):
     price=os.getenv("STRIPE_PRO_PRICE_ID","")
-    return 10000 if (price and row["price_id"]==price and row["status"] in ("active","trialing")) else 100
+    enabled = os.getenv("BILLING_TEST_ENABLED") == "1" and os.getenv("STRIPE_SECRET_KEY","").startswith(("sk_test_","rk_test_"))
+    return 10000 if (enabled and price and row["price_id"]==price and row["status"] in ("active","trialing")) else 100
 
 
 @router.post("/usage")
@@ -229,3 +230,18 @@ def usage(body:Usage,authorization:str|None=Header(default=None)):
             raise HTTPException(402,"Monthly quota exhausted")
         conn.execute("INSERT INTO billing_usage(tenant,request_id,units) VALUES (%s,%s,%s)",(body.tenant,body.request_id,body.units))
         return {"accepted":True,"remaining":limit-used-body.units}
+
+
+@router.get("/accounts/{tenant}")
+def account_status(tenant:str,authorization:str|None=Header(default=None)):
+    operator(authorization)
+    if not re.fullmatch(TENANT,tenant):
+        raise HTTPException(422,"Invalid tenant")
+    with database() as conn:
+        row=conn.execute("SELECT * FROM billing_accounts WHERE tenant=%s",(tenant,)).fetchone()
+        if not row:
+            raise HTTPException(404,"Billing account not found")
+        used=conn.execute("SELECT COALESCE(sum(units),0) AS total FROM billing_usage WHERE tenant=%s AND created_at>=date_trunc('month',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'",(tenant,)).fetchone()["total"]
+        limit=allowance(row)
+        return {"tenant":tenant,"subscription_status":row["status"],"plan":"pro" if limit==10000 else "free",
+                "used":used,"limit":limit,"remaining":max(0,limit-used),"test_mode":True}
