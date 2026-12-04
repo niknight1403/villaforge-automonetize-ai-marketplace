@@ -5,3 +5,5 @@ httpx==0.28.1
 pytest==8.3.5
 prometheus-client==0.22.1
 PyJWT[crypto]==2.10.1
+opentelemetry-sdk==1.32.0
+opentelemetry-exporter-otlp-proto-http==1.32.0
