@@ -8,7 +8,7 @@ from pathlib import Path
 
 from psycopg.types.json import Jsonb
 from core import db
-from blueprint import generate
+from swarm import planner, architect, builder
 
 
 def git(cwd, *args):
@@ -57,7 +57,7 @@ def verify_and_package(source):
 def step():
     with db() as conn:
         job = conn.execute(
-            "SELECT * FROM villa_jobs WHERE state IN ('queued','planned','built') "
+            "SELECT * FROM villa_jobs WHERE state IN ('queued','planned','built') AND available_at<=now() "
             "ORDER BY updated_at,id FOR UPDATE SKIP LOCKED LIMIT 1"
         ).fetchone()
         if not job:
@@ -65,12 +65,12 @@ def step():
         state = job["state"]
         try:
             if state == "queued":
-                plan = {"name":job["name"],"objective":job["objective"],"blueprint":"llm-text-v1"}
+                plan = architect(planner(job))
                 conn.execute("UPDATE villa_jobs SET plan=%s WHERE id=%s", (Jsonb(plan),job["id"]))
                 next_state = "planned"
             elif state == "planned":
                 conn.execute("UPDATE villa_jobs SET source=%s WHERE id=%s",
-                             (generate(job["plan"]),job["id"]))
+                             (builder(job["plan"]),job["id"]))
                 next_state = "built"
             else:
                 sha, bundle = verify_and_package(job["source"])
@@ -80,12 +80,13 @@ def step():
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             attempts = job["attempts"] + 1
             next_state = "failed" if attempts >= 3 else state
-            conn.execute("UPDATE villa_jobs SET attempts=%s,error_code=%s,updated_at=now(),state=%s WHERE id=%s",
-                         (attempts,type(exc).__name__,next_state,job["id"]))
+            conn.execute("UPDATE villa_jobs SET attempts=%s,error_code=%s,updated_at=now(),available_at=now()+%s*interval '1 second',state=%s WHERE id=%s",
+                         (attempts,type(exc).__name__, min(60, 2**attempts),next_state,job["id"]))
         else:
             conn.execute("UPDATE villa_jobs SET state=%s,error_code=NULL,attempts=0,updated_at=now() WHERE id=%s",
                          (next_state,job["id"]))
-        conn.execute("INSERT INTO villa_events(job_id,state) VALUES (%s,%s)", (job["id"],next_state))
+        role = {"queued":"planner-architect","planned":"builder","built":"qa-verifier"}[state]
+        conn.execute("INSERT INTO villa_events(job_id,state,agent_role) VALUES (%s,%s,%s)", (job["id"],next_state,role))
         return True
 
 
