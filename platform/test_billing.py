@@ -45,6 +45,8 @@ def test_quota_idempotency_and_concurrency(monkeypatch):
         with ThreadPoolExecutor(max_workers=4) as pool:
             codes=list(pool.map(submit,range(4)))
         assert sorted(codes)==[200,200,200,402]
+        status=client.get("/billing/accounts/"+tenant,headers=headers).json()
+        assert status["used"]==100 and status["remaining"]==0 and status["plan"]=="free"
 
 
 def test_live_keys_rejected(monkeypatch):
