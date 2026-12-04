@@ -108,3 +108,14 @@ ALTER TABLE billing_accounts ADD COLUMN IF NOT EXISTS recurring_currency text;
 ALTER TABLE billing_accounts ADD COLUMN IF NOT EXISTS recurring_interval text;
 ALTER TABLE billing_accounts ADD COLUMN IF NOT EXISTS recurring_interval_count integer;
 ALTER TABLE billing_accounts ADD COLUMN IF NOT EXISTS recurring_discounted boolean NOT NULL DEFAULT true;
+
+CREATE TABLE IF NOT EXISTS operating_cost_entries (
+ id uuid PRIMARY KEY,
+ incurred_on date NOT NULL,
+ category text NOT NULL CHECK(category IN ('compute','model','storage','network','payment_fee','other')),
+ amount_cents bigint NOT NULL CHECK(amount_cents>=0),
+ source_reference text NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(category,source_reference)
+);
+CREATE INDEX IF NOT EXISTS operating_cost_month ON operating_cost_entries(incurred_on);
