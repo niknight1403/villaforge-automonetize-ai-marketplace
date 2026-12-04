@@ -74,6 +74,7 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements.txt
       - run: helm lint helm/automonetize
+      - run: helm lint helm/villa --set-string image=automonetize-generated:ci --set-string existingSecret=automonetize-runtime
       - run: kind create cluster --name automonetize-ci --wait 120s
       - run: docker build -t automonetize-phase1:ci .
       - run: kind load docker-image automonetize-phase1:ci --name automonetize-ci
