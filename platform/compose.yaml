@@ -33,10 +33,29 @@ services:
     tmpfs: ["/tmp"]
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
+  scheduler:
+    build: .
+    command: ["python","scheduler.py"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 0.5
+    mem_limit: 128m
+    pids_limit: 32
   worker:
     build: .
     command: ["python","worker.py"]
     environment:
+      SWARM_PLANNER_MODE: ${SWARM_PLANNER_MODE:-blueprint}
+      APPROVED_LLM_URL: ${APPROVED_LLM_URL:-}
+      APPROVED_LLM_KEY: ${APPROVED_LLM_KEY:-}
+      APPROVED_LLM_MODEL: ${APPROVED_LLM_MODEL:-}
       DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL}
     depends_on:
       migrate:
