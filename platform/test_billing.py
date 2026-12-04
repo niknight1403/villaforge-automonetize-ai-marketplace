@@ -222,3 +222,50 @@ def test_control_center_real_database(monkeypatch):
         assert "frame-ancestors 'none'" in page.headers["Content-Security-Policy"]
         assert client.get("/control/dashboard.js").status_code==200
         assert client.get("/control/dashboard.css").status_code==200
+
+
+def test_public_gateway_tenant_scope_and_atomic_rate_limit(monkeypatch):
+    from core import db
+    from gateway import reserve
+    from public_gateway import app as public_app
+    from fastapi import HTTPException
+    import os
+    initialize()
+    monkeypatch.setenv("CONTROL_TOKEN",secrets.token_hex(32))
+    monkeypatch.setenv("GATEWAY_ENABLED","1")
+    monkeypatch.setenv("GATEWAY_ALLOW_LOOPBACK","1")
+    monkeypatch.setenv("GATEWAY_VILLA_URL","http://127.0.0.1:8000")
+    monkeypatch.setenv("GATEWAY_VILLA_TOKEN",secrets.token_hex(32))
+    monkeypatch.setenv("GATEWAY_REQUESTS_PER_MINUTE","2")
+    monkeypatch.setenv("BILLING_TEST_ENABLED","0")
+    headers={"Authorization":"Bearer "+os.environ["CONTROL_TOKEN"]}
+    tenant="rate-"+uuid.uuid4().hex
+    first,second=uuid.uuid4(),uuid.uuid4()
+    # Isolated DB fixtures for authorization and reservation only, not a model response.
+    with db() as conn:
+        for jid,owner in ((first,tenant),(second,"other-"+uuid.uuid4().hex)):
+            conn.execute("INSERT INTO villa_jobs(id,tenant,name,objective,state) VALUES (%s,%s,%s,'test','verified')",
+                         (jid,owner,"rate-"+uuid.uuid4().hex))
+    monkeypatch.setenv("GATEWAY_VILLA_ID",str(first))
+    with TestClient(app) as admin, TestClient(public_app) as public:
+        a=admin.post(f"/villas/{first}/api-keys",headers=headers)
+        b=admin.post(f"/villas/{first}/api-keys",headers=headers)
+        assert a.status_code==b.status_code==201
+        assert a.headers["Cache-Control"]=="no-store"
+        keys=[a.json(),b.json()]
+        assert public.get("/control/snapshot",headers=headers).status_code==404
+        assert public.post("/billing/usage",headers=headers,json={}).status_code==404
+        assert public.post(f"/gateway/villas/{second}/generate",headers={"Authorization":"Bearer "+keys[0]["api_key"]},json={"text":"hi"}).status_code==401
+        def attempt(i):
+            try:
+                reserve(first,"Bearer "+keys[i%2]["api_key"])
+                return 200
+            except HTTPException as e:
+                assert e.headers=={"Retry-After":"60"}
+                return e.status_code
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            assert sorted(pool.map(attempt,range(4)))==[200,200,429,429]
+        with db() as conn:
+            assert conn.execute("SELECT count(*) AS n FROM billing_usage WHERE tenant=%s",(tenant,)).fetchone()["n"]==2
+        assert admin.delete(f"/villas/{first}/api-keys/{keys[0]['id']}",headers=headers).status_code==204
+        assert public.post(f"/gateway/villas/{first}/generate",headers={"Authorization":"Bearer "+keys[0]["api_key"]},json={"text":"hi"}).status_code==401
