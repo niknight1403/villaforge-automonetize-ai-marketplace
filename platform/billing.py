@@ -117,7 +117,7 @@ def checkout(body:Tenant, authorization:str|None=Header(default=None)):
             "line_items[0][quantity]":"1","success_url":url,"cancel_url":url,
             "client_reference_id":body.tenant,"subscription_data[metadata][tenant]":body.tenant})
         sid=stripe_id(session["id"],"cs_test_")
-        conn.execute("UPDATE billing_accounts SET stripe_customer=%s,checkout_id=%s,checkout_url=%s,stripe_subscription=NULL,price_id=NULL,status='free',subscription_synced_at=NULL,cancel_at_period_end=false,current_period_end=NULL,updated_at=now() WHERE tenant=%s",
+        conn.execute("UPDATE billing_accounts SET stripe_customer=%s,checkout_id=%s,checkout_url=%s,stripe_subscription=NULL,price_id=NULL,status='free',subscription_synced_at=NULL,cancel_at_period_end=false,current_period_end=NULL,reconcile_after=now(),updated_at=now() WHERE tenant=%s",
                      (customer,sid,session["url"],body.tenant))
         return {"url":session["url"],"session_id":sid,"test_mode":True}
 
@@ -249,7 +249,9 @@ def account_status(tenant:str,authorization:str|None=Header(default=None)):
         used=conn.execute("SELECT COALESCE(sum(units),0) AS total FROM billing_usage WHERE tenant=%s AND created_at>=date_trunc('month',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'",(tenant,)).fetchone()["total"]
         limit=allowance(row)
         return {"tenant":tenant,"subscription_status":row["status"],"plan":"pro" if limit==10000 else "free",
-                "used":used,"limit":limit,"remaining":max(0,limit-used),"test_mode":True}
+                "used":used,"limit":limit,"remaining":max(0,limit-used),"test_mode":True,
+                "subscription_synced_at":row["subscription_synced_at"],
+                "cancel_at_period_end":row["cancel_at_period_end"],"current_period_end":row["current_period_end"]}
 
 
 def sync_subscription(conn,account,sid):
