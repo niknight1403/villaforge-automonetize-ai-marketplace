@@ -75,3 +75,25 @@ def test_live_planner_fails_closed(monkeypatch):
     monkeypatch.delenv("APPROVED_LLM_URL",raising=False)
     with pytest.raises(PlanningError):
         planner({"name":"test","objective":"hello"})
+
+
+def test_trusted_source_repair(monkeypatch):
+    from core import db
+    initialize()
+    monkeypatch.setenv("CONTROL_TOKEN", secrets.token_hex(32))
+    monkeypatch.setenv("SWARM_PLANNER_MODE","blueprint")
+    headers={"Authorization":"Bearer "+os.environ["CONTROL_TOKEN"]}
+    with TestClient(app) as client:
+        result=client.post("/villas",headers=headers,json={"tenant":"ci",
+            "name":"repair-"+uuid.uuid4().hex,"objective":"Summarize text"})
+        assert result.status_code==202
+        job=result.json()["id"]
+        assert step()
+        assert step()
+        with db() as conn:
+            conn.execute("UPDATE villa_jobs SET source=%s WHERE id=%s",
+                         ("raise RuntimeError('untrusted source')",job))
+        assert step()
+        assert client.get("/villas/"+job,headers=headers).json()["state"]=="verified"
+        event=client.get("/villas/"+job+"/events",headers=headers).json()
+        assert any(x["agent_role"]=="trusted-repair" for x in event)
