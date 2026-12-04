@@ -2,6 +2,7 @@
 import os
 import secrets
 import uuid
+from datetime import datetime
 from pathlib import Path
 from contextlib import contextmanager
 
@@ -82,7 +83,7 @@ def events(job_id: uuid.UUID, authorization: str | None = Header(default=None)):
     with db() as conn:
         if not conn.execute("SELECT 1 FROM villa_jobs WHERE id=%s", (job_id,)).fetchone():
             raise HTTPException(404, "Villa not found")
-        return conn.execute("SELECT seq,state,occurred_at FROM villa_events WHERE job_id=%s ORDER BY seq",
+        return conn.execute("SELECT seq,state,occurred_at,agent_role FROM villa_events WHERE job_id=%s ORDER BY seq",
                             (job_id,)).fetchall()
 
 
@@ -97,3 +98,40 @@ def artifact(job_id: uuid.UUID, authorization: str | None = Header(default=None)
             raise HTTPException(409, "Artifact not verified")
         return Response(bytes(row["git_bundle"]), media_type="application/octet-stream",
                         headers={"Content-Disposition": 'attachment; filename="villa.bundle"'})
+
+
+class ScheduleRequest(BaseModel):
+    tenant: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
+    objective: str = Field(min_length=1, max_length=4000)
+    interval_seconds: int = Field(ge=60, le=2592000)
+    runs: int = Field(ge=1, le=100)
+    start_at: datetime
+
+@app.post("/schedules", status_code=201)
+def create_schedule(body: ScheduleRequest, authorization: str | None = Header(default=None)):
+    authorize(authorization)
+    if body.start_at.utcoffset() is None:
+        raise HTTPException(422, "start_at must include timezone")
+    with db() as conn:
+        return conn.execute(
+            "INSERT INTO villa_schedules(id,tenant,objective,interval_seconds,remaining,next_run) "
+            "VALUES (%s,%s,%s,%s,%s,%s) RETURNING *",
+            (uuid.uuid4(),body.tenant,body.objective,body.interval_seconds,body.runs,body.start_at)).fetchone()
+
+@app.get("/schedules/{schedule_id}")
+def get_schedule(schedule_id: uuid.UUID, authorization: str | None = Header(default=None)):
+    authorize(authorization)
+    with db() as conn:
+        result = conn.execute("SELECT * FROM villa_schedules WHERE id=%s",(schedule_id,)).fetchone()
+        if not result:
+            raise HTTPException(404,"Schedule not found")
+        return result
+
+@app.delete("/schedules/{schedule_id}", status_code=204)
+def stop_schedule(schedule_id: uuid.UUID, authorization: str | None = Header(default=None)):
+    authorize(authorization)
+    with db() as conn:
+        if not conn.execute("UPDATE villa_schedules SET remaining=0 WHERE id=%s RETURNING id",
+                            (schedule_id,)).fetchone():
+            raise HTTPException(404,"Schedule not found")
+    return Response(status_code=204)
