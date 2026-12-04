@@ -131,3 +131,13 @@ CREATE TABLE IF NOT EXISTS tenant_identities (
  PRIMARY KEY(issuer,subject)
 );
 CREATE INDEX IF NOT EXISTS tenant_identity_owner ON tenant_identities(tenant);
+
+CREATE TABLE IF NOT EXISTS villa_circuit_breakers (
+ job_id uuid PRIMARY KEY REFERENCES villa_jobs(id),
+ state text NOT NULL DEFAULT 'closed' CHECK(state IN ('closed','open','half_open')),
+ failures integer NOT NULL DEFAULT 0 CHECK(failures>=0),
+ epoch bigint NOT NULL DEFAULT 0,
+ retry_at timestamptz,
+ updated_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE billing_usage ADD COLUMN IF NOT EXISTS circuit_epoch bigint;
