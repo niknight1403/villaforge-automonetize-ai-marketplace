@@ -5,6 +5,7 @@ import subprocess
 import time
 import httpx
 from provision_villa import provision
+from release_villa import _rollout
 
 CONTEXT = "kind-automonetize-ci"
 NS = "automonetize-ci"
@@ -100,6 +101,40 @@ def main():
             assert client.post(base+"/generate",json={"text":"hello"},
                 headers={"Authorization":"Bearer "+villa_token}).status_code==503
             print("KUBERNETES_HTTP_GATE=PASS; LIVE_LLM_GATE=NOT_RUN")
+            # Deliberately roll out a different runtime token in this disposable
+            # cluster. The real authenticated HTTP smoke must fail with 401,
+            # and the release mechanism must restore the previous revision.
+            p.terminate()
+            p.wait(timeout=10)
+            forwards.remove(p)
+            apply({"apiVersion":"v1","kind":"Secret","metadata":{"name":"villa-rollback-test"},
+                   "stringData":{"VILLA_TOKEN":secrets.token_hex(32)}})
+            helm=("helm","--kube-context",CONTEXT,"-n",NS)
+            def history():
+                result=cmd(*helm,"history","generated-villa","-o","json",
+                           capture_output=True,text=True)
+                return json.loads(result.stdout)
+            previous=int(history()[-1]["revision"])
+            try:
+                _rollout(CONTEXT,NS,"generated-villa","villa-rollback-test",
+                         result["image"],villa_token,enable_llm=False,pull_policy="Never")
+            except httpx.HTTPStatusError as exc:
+                assert exc.response.status_code==401
+            else:
+                raise RuntimeError("Unexpected success with wrong runtime token")
+            records=history()
+            assert int(records[-1]["revision"])==previous+2
+            assert records[-1]["status"]=="deployed"
+            state= kube("get","deployment/generated-villa","-o","json",
+                        capture_output=True,text=True)
+            env=json.loads(state.stdout)["spec"]["template"]["spec"]["containers"][0]["env"]
+            assert next(e for e in env if e["name"]=="VILLA_TOKEN")["valueFrom"]["secretKeyRef"]["name"]=="automonetize-runtime"
+            p=forward("generated-villa",18083)
+            forwards.append(p)
+            wait_http(client,base,p)
+            assert client.post(base+"/generate",json={"text":"hello"},
+                headers={"Authorization":"Bearer "+villa_token}).status_code==503
+            print("KUBERNETES_REAL_ROLLBACK_GATE=PASS")
     finally:
         for p in forwards:
             p.terminate()
