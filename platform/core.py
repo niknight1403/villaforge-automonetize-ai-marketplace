@@ -10,6 +10,8 @@ import psycopg
 from psycopg.rows import dict_row
 from fastapi import FastAPI, Header, HTTPException, Response
 from pydantic import BaseModel, Field
+from psycopg.types.json import Jsonb
+from growth import PricingObservation, recommend
 
 app = FastAPI(title="AutoMonetizeSuite control API", version="0.1.0")
 PUBLIC = "id,tenant,name,objective,state,git_sha,attempts,error_code,created_at,updated_at"
@@ -135,3 +137,38 @@ def stop_schedule(schedule_id: uuid.UUID, authorization: str | None = Header(def
                             (schedule_id,)).fetchone():
             raise HTTPException(404,"Schedule not found")
     return Response(status_code=204)
+
+
+@app.post("/villas/{job_id}/pricing-proposals", status_code=201)
+def create_pricing_proposal(job_id: uuid.UUID, body: PricingObservation,
+                            authorization: str | None = Header(default=None)):
+    authorize(authorization)
+    if body.period_end > datetime.now(body.period_end.tzinfo):
+        raise HTTPException(422,"Observation interval must be historical")
+    observation = body.model_dump(mode="json")
+    with db() as conn:
+        job = conn.execute("SELECT state FROM villa_jobs WHERE id=%s FOR UPDATE",(job_id,)).fetchone()
+        if not job:
+            raise HTTPException(404,"Villa not found")
+        if job["state"]!="verified":
+            raise HTTPException(409,"Villa not verified")
+        row = conn.execute("SELECT * FROM villa_pricing_proposals WHERE job_id=%s AND observation_id=%s",
+                           (job_id,body.observation_id)).fetchone()
+        if row:
+            if row["observation"] != observation:
+                raise HTTPException(409,"Observation ID already used")
+            return row
+        row = conn.execute("INSERT INTO villa_pricing_proposals(job_id,observation_id,observation,proposal) "
+                           "VALUES (%s,%s,%s,%s) RETURNING *",
+                           (job_id,body.observation_id,Jsonb(observation),Jsonb(recommend(body)))).fetchone()
+        conn.execute("INSERT INTO villa_events(job_id,state,agent_role) VALUES (%s,'verified','growth-pricing')",(job_id,))
+        return row
+
+@app.get("/villas/{job_id}/pricing-proposals")
+def list_pricing_proposals(job_id: uuid.UUID, authorization: str | None = Header(default=None)):
+    authorize(authorization)
+    with db() as conn:
+        if not conn.execute("SELECT 1 FROM villa_jobs WHERE id=%s",(job_id,)).fetchone():
+            raise HTTPException(404,"Villa not found")
+        return conn.execute("SELECT * FROM villa_pricing_proposals WHERE job_id=%s "
+                            "ORDER BY created_at DESC,observation_id LIMIT 100",(job_id,)).fetchall()
