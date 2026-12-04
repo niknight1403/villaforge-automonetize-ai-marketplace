@@ -30,7 +30,7 @@ def main():
         compose=["docker","compose","-p","ams-monitoring-ci","-f","compose.yaml",
                  "-f","compose.monitoring.yaml","--profile","monitoring"]
         try:
-            subprocess.run(compose+["up","-d","--build","api","prometheus","grafana"],env=env,check=True,timeout=420)
+            subprocess.run(compose+["up","-d","--build","api","prometheus","grafana","loki","tempo"],env=env,check=True,timeout=420)
             base="http://127.0.0.1:8000"
             with httpx.Client(timeout=5,trust_env=False) as client:
                 def wait(url, predicate, **kwargs):
@@ -79,6 +79,25 @@ def main():
                 proxy.raise_for_status()
                 assert float(proxy.json()["data"]["result"][0]["value"][1])==1
                 print("REAL_PROMETHEUS_GRAFANA_GATE=PASS")
+                wait("http://127.0.0.1:3100/ready",lambda r:True)
+                wait("http://127.0.0.1:3200/ready",lambda r:True)
+                for uid,url in (("ams-loki","http://loki:3100"),("ams-tempo","http://tempo:3200")):
+                    source=client.get(graf+"/api/datasources/uid/"+uid,auth=("admin",password))
+                    source.raise_for_status()
+                    assert source.json()["url"]==url
+                distributed=subprocess.run(compose+["exec","-T","api","python","-"],
+                    input=Path("distributed_smoke.py").read_text(),text=True,capture_output=True,env=env,timeout=240)
+                if distributed.returncode:
+                    raise RuntimeError("Distributed HTTP/log test failed")
+                traces=[line.split("=",1)[1] for line in distributed.stdout.splitlines() if line.startswith("TRACE_ID=")]
+                assert len(traces)==1 and len(traces[0])==32
+                def has_spans(response):
+                    import json
+                    data=json.dumps(response.json())
+                    return all(value in data for value in ("ams-gateway","ams-villa","villa.inference","POST /generate"))
+                trace=wait("http://127.0.0.1:3200/api/traces/"+traces[0],has_spans)
+                print("REAL_LOKI_SAFE_LOG_GATE=PASS")
+                print("REAL_DISTRIBUTED_OTEL_TEMPO_GATE=PASS")
             with sync_playwright() as pw:
                 browser=pw.chromium.launch(headless=True)
                 page=browser.new_page(viewport={"width":390,"height":844})
