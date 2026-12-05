@@ -5,7 +5,7 @@ on:
       - 'platform/**'
       - '.github/workflows/automonetize-phase1.yml'
   push:
-    branches: ['feature/automonetize-suite-phase1', 'feature/automonetize-swarm-scheduler', 'feature/automonetize-phase2-billing']
+    branches: ['main', 'feature/automonetize-suite-phase1', 'feature/automonetize-swarm-scheduler', 'feature/automonetize-phase2-billing']
     paths:
       - 'platform/**'
       - '.github/workflows/automonetize-phase1.yml'
