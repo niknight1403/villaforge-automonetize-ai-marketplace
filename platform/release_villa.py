@@ -123,10 +123,35 @@ def _rollout(context, namespace, release, secret, image, token, *, enable_llm, p
         if architecture not in {"amd64","arm64"}:
             raise ValueError("Unsupported architecture")
         architecture_args=["--set-string","architecture="+architecture]
-    run(*helm,"upgrade","--install",release,str(CHART),"--atomic","--timeout","4m",
-        "--set-string","image="+image,"--set-string","existingSecret="+secret,
-        "--set-string","imagePullPolicy="+pull_policy,
-        "--set","enableLLM="+str(enable_llm).lower(),*architecture_args)
+    def verify_recovery():
+        restored=json.loads(run(*helm,"list","--all","--filter","^"+release+"$","-o","json",
+                                capture_output=True,text=True).stdout)
+        if previous is not None:
+            if len(restored)!=1 or restored[0]["status"]!="deployed":
+                raise RuntimeError("Rollback release not deployed; operator recovery required")
+            run("kubectl","--context",context,"-n",namespace,"rollout","status",
+                "deployment/"+release,"--timeout=120s")
+            if deployment_identity(context,namespace,release)!=previous_identity:
+                raise RuntimeError("Rollback identity mismatch; operator recovery required")
+            smoke(context,namespace,release,token,expect_model=old_model)
+            print("VERIFIED_VILLA_ROLLBACK_GATE=PASS")
+        else:
+            resources=run("kubectl","--context",context,"-n",namespace,"get",
+                          "deployment/"+release,"service/"+release,"--ignore-not-found","-o","name",
+                          capture_output=True,text=True).stdout.strip()
+            if restored or resources:
+                raise RuntimeError("Failed initial release remains; operator recovery required")
+            print("VERIFIED_FAILED_INSTALL_CLEANUP_GATE=PASS")
+    try:
+        run(*helm,"upgrade","--install",release,str(CHART),"--atomic","--timeout","4m",
+            "--set-string","image="+image,"--set-string","existingSecret="+secret,
+            "--set-string","imagePullPolicy="+pull_policy,
+            "--set","enableLLM="+str(enable_llm).lower(),*architecture_args)
+    except subprocess.CalledProcessError:
+        # Helm atomic recovery must be verified, not assumed. A process timeout
+        # is deliberately not intercepted: its outcome may be indeterminate.
+        verify_recovery()
+        raise
     try:
         run("kubectl","--context",context,"-n",namespace,"rollout","status",
             "deployment/"+release,"--timeout=120s")
@@ -137,14 +162,9 @@ def _rollout(context, namespace, release, secret, image, token, *, enable_llm, p
     except Exception:
         if previous is not None:
             run(*helm,"rollback",release,previous,"--wait","--timeout","4m")
-            run("kubectl","--context",context,"-n",namespace,"rollout","status",
-                "deployment/"+release,"--timeout=120s")
-            if deployment_identity(context,namespace,release)!=previous_identity:
-                raise RuntimeError("Rollback identity mismatch; operator recovery required")
-            smoke(context,namespace,release,token,expect_model=old_model)
-            print("VERIFIED_VILLA_ROLLBACK_GATE=PASS")
         else:
             run(*helm,"uninstall",release,"--wait","--timeout","4m")
+        verify_recovery()
         raise
 
 
@@ -153,7 +173,7 @@ def main():
     for name in ("context","namespace","release","secret","image"):
         parser.add_argument("--"+name,required=True)
     args=parser.parse_args()
-    release_villa(**vars(args),token=os.environ["VILLA_TOKEN"])
+    parser.error("Direct production rollout disabled; use protected_release.py with signed evidence")
 
 
 if __name__=="__main__":
