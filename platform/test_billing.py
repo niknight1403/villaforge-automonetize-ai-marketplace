@@ -224,9 +224,22 @@ def test_control_center_real_database(monkeypatch):
         assert client.get("/control/dashboard.css").status_code==200
 
 
-def test_public_gateway_tenant_scope_and_atomic_rate_limit(monkeypatch):
+@pytest.fixture
+def gateway_login(monkeypatch):
+    from gateway_test_support import create_gateway_login, drop_gateway_login
+    initialize()
+    login,url=create_gateway_login()
+    monkeypatch.setenv("GATEWAY_DATABASE_URL",url)
+    try:
+        yield url
+    finally:
+        drop_gateway_login(login)
+
+
+def test_public_gateway_tenant_scope_and_atomic_rate_limit(monkeypatch,gateway_login):
     from core import db
     from gateway import reserve
+    from gateway_db import gateway_db
     from public_gateway import app as public_app
     from fastapi import HTTPException
     import os
@@ -258,7 +271,7 @@ def test_public_gateway_tenant_scope_and_atomic_rate_limit(monkeypatch):
         assert public.post(f"/gateway/villas/{second}/generate",headers={"Authorization":"Bearer "+keys[0]["api_key"]},json={"text":"hi"}).status_code==401
         def attempt(i):
             try:
-                reserve(first,"Bearer "+keys[i%2]["api_key"])
+                reserve(first,"Bearer "+keys[i%2]["api_key"],connection=gateway_db,restricted=True)
                 return 200
             except HTTPException as e:
                 assert e.headers=={"Retry-After":"60"}
@@ -340,3 +353,32 @@ def test_credit_finalize_and_concurrent_adverse_event():
         assert account=={"credit_units":10,"credits_frozen":True}
         assert conn.execute("SELECT state FROM billing_credit_orders WHERE id=%s",(order_id,)).fetchone()["state"]=="review"
         assert conn.execute("SELECT count(*) AS n FROM billing_charge_risks WHERE stripe_charge=%s",(charge,)).fetchone()["n"]==1
+
+
+def test_gateway_db_privilege_boundary(monkeypatch,gateway_login):
+    import os
+    import psycopg
+    from gateway_db import gateway_db
+    from fastapi import HTTPException
+    with gateway_db() as conn:
+        assert conn.execute("SELECT 1 FROM billing_usage LIMIT 1").description is not None
+    with psycopg.connect(gateway_login) as conn:
+        for query in ("SELECT key_hash FROM villa_api_keys",
+                      "SELECT git_bundle FROM villa_jobs",
+                      "UPDATE villa_api_keys SET job_id=job_id",
+                      "SELECT stripe_customer FROM billing_accounts",
+                      "SELECT * FROM billing_credit_orders",
+                      "SELECT * FROM tenant_identities"):
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                conn.execute(query)
+            conn.rollback()
+    monkeypatch.setenv("GATEWAY_DATABASE_URL",os.environ["DATABASE_URL"])
+    with pytest.raises(HTTPException) as exc:
+        with gateway_db():
+            pass
+    assert exc.value.status_code==503
+    monkeypatch.delenv("GATEWAY_DATABASE_URL")
+    with pytest.raises(HTTPException) as exc:
+        with gateway_db():
+            pass
+    assert exc.value.status_code==503
