@@ -12,6 +12,7 @@ spec:
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
+      {{- include "automonetize.architecture" . | nindent 6 }}
       securityContext:
         {{- include "automonetize.podSecurity" . | nindent 8 }}
       containers:
