@@ -126,8 +126,8 @@ def upgrade(context,namespace,release,secret,image,architecture,token,job,tenant
     if len(old)!=1 or old[0]["status"]!="deployed":
         raise RuntimeError("Existing healthy control release required")
     values=json.loads(run(*helm,"get","values",release,"-o","json",capture_output=True,text=True).stdout or "{}") or {}
-    if values.get("customer",{}).get("enabled"):
-        raise RuntimeError("Customer-enabled releases require a separate customer acceptance before upgrade")
+    if values.get("customer",{}).get("enabled") or values.get("gateway",{}).get("enabled"):
+        raise RuntimeError("Customer or gateway-enabled releases require separate acceptance before upgrade")
     revision=str(int(old[0]["revision"]))
     ready(context,namespace,release)
     before=identities(context,namespace,release)
