@@ -11,3 +11,6 @@ customer:
   publicKeyConfigMap: ""
   issuer: ""
   audience: ""
+gateway:
+  enabled: false
+  existingSecret: ""
