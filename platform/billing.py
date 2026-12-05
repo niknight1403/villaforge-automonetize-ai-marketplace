@@ -224,9 +224,11 @@ def reconcile_event(event):
     return {"received":True}
 
 
-def allowance(row):
+def allowance(row,*,gateway=False):
     price=os.getenv("STRIPE_PRO_PRICE_ID","")
     enabled = os.getenv("BILLING_TEST_ENABLED") == "1" and os.getenv("STRIPE_SECRET_KEY","").startswith(("sk_test_","rk_test_"))
+    if gateway:
+        enabled=os.getenv("GATEWAY_TEST_ENTITLEMENTS")=="1"
     now=datetime.now(timezone.utc)
     synced=row.get("subscription_synced_at")
     end=row.get("current_period_end")
