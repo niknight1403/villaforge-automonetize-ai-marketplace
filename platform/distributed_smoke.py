@@ -9,6 +9,9 @@ import uuid
 from pathlib import Path
 import httpx
 from worker import step
+from core import db
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
 
 def wait(client,url,proc):
     for _ in range(60):
@@ -27,6 +30,7 @@ def main():
     tenant="trace-"+uuid.uuid4().hex
     villa_token=secrets.token_hex(32)
     children=[]
+    login=None
     with tempfile.TemporaryDirectory() as tmp, httpx.Client(timeout=10,trust_env=False) as client:
         try:
             base="http://127.0.0.1:8000"
@@ -47,10 +51,17 @@ def main():
             villa=subprocess.Popen([sys.executable,"-m","uvicorn","service:app","--host","127.0.0.1","--port","18085","--no-access-log"],cwd=clone,env=villa_env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             children.append(villa)
             wait(client,"http://127.0.0.1:18085",villa)
-            genv=dict(os.environ,AMS_SERVICE_NAME="ams-gateway",GATEWAY_ENABLED="1",
+            login="ci_gateway_"+uuid.uuid4().hex
+            password=secrets.token_hex(32)
+            with db() as conn:
+                conn.execute(Path("/app/gateway_role.sql").read_text())
+                conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(sql.Identifier(login),sql.Literal(password)))
+                conn.execute(sql.SQL("GRANT ams_gateway_runtime TO {}").format(sql.Identifier(login)))
+            genv=dict(os.environ,GATEWAY_DATABASE_URL=make_conninfo(os.environ["DATABASE_URL"],user=login,password=password),AMS_SERVICE_NAME="ams-gateway",GATEWAY_ENABLED="1",
                       GATEWAY_VILLA_ID=job,GATEWAY_VILLA_URL="http://127.0.0.1:18085",
                       GATEWAY_ALLOW_LOOPBACK="1",GATEWAY_VILLA_TOKEN=villa_token)
-            genv.pop("CONTROL_TOKEN",None)
+            for secret_name in ("CONTROL_TOKEN","DATABASE_URL","STRIPE_SECRET_KEY","STRIPE_WEBHOOK_SECRET"):
+                genv.pop(secret_name,None)
             gateway=subprocess.Popen([sys.executable,"-m","uvicorn","public_gateway:app","--host","127.0.0.1","--port","18086","--no-access-log"],env=genv,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             children.append(gateway)
             wait(client,"http://127.0.0.1:18086",gateway)
@@ -91,6 +102,9 @@ def main():
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait()
+            if login:
+                with db() as conn:
+                    conn.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(login)))
 
 if __name__=="__main__":
     main()
