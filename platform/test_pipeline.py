@@ -133,3 +133,23 @@ def test_growth_pricing_ledger(monkeypatch):
         assert client.post(path,json=bad,headers=headers).json()["proposal"]["status"]=="margin_infeasible"
         assert len(client.get(path,headers=headers).json())==2
         assert client.post(path,json={**data,"conversions":101},headers=headers).status_code==422
+
+
+def test_repeatable_concurrent_migration_preserves_data():
+    from concurrent.futures import ThreadPoolExecutor
+    from core import db
+    from release_version import base_version
+    initialize()
+    tenant="migration-"+uuid.uuid4().hex
+    with db() as conn:
+        conn.execute("INSERT INTO billing_accounts(tenant,credit_units) VALUES (%s,17)",(tenant,))
+    # These are actual concurrent PostgreSQL migration transactions.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(lambda _:initialize(),range(4)))
+    with db() as conn:
+        row=conn.execute("SELECT credit_units FROM billing_accounts WHERE tenant=%s",(tenant,)).fetchone()
+        assert row["credit_units"]==17
+        assert conn.execute("SELECT count(*) AS n FROM billing_accounts WHERE tenant=%s",(tenant,)).fetchone()["n"]==1
+    with TestClient(app) as client:
+        assert client.get("/openapi.json").json()["info"]["version"]==base_version()
+        assert client.get("/health").json()=={"status":"ok"}

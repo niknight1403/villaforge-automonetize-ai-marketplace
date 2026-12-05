@@ -7,9 +7,11 @@ import secrets
 import httpx
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
+from observability import TraceHTTP
 
 SPEC = json.loads({spec!r})
 app = FastAPI(title=SPEC["name"])
+app.add_middleware(TraceHTTP,accept_parent=True)
 
 class Input(BaseModel):
     text: str = Field(min_length=1, max_length=16000)

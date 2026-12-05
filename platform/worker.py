@@ -20,14 +20,16 @@ def verify_and_package(source):
     with tempfile.TemporaryDirectory() as temp:
         path = Path(temp)
         (path / "service.py").write_text(source)
+        (path / "observability.py").write_text(Path(__file__).with_name("observability.py").read_text())
         (path / "requirements.txt").write_text(
-            "fastapi==0.115.12\\nuvicorn==0.34.2\\nhttpx==0.28.1\\n".replace("\\n", "\n"))
+            "fastapi==0.165.1\\nstarlette==1.6.0\\nuvicorn==0.34.2\\nhttpx==0.28.1\\nopentelemetry-sdk==1.45.3\\nopentelemetry-exporter-otlp-proto-http==1.45.3\\n".replace("\\n", "\n"))
         (path / "Dockerfile").write_text(
-            "FROM python:3.12-slim\n"
+            "FROM python:3.12.16-alpine3.24\n"
+            "RUN apk upgrade --no-cache\n"
             "WORKDIR /app\n"
-            "COPY requirements.txt .\n"
+            "COPY --chown=0:0 --chmod=0444 requirements.txt .\n"
             "RUN pip install --no-cache-dir -r requirements.txt\n"
-            "COPY service.py .\n"
+            "COPY --chown=0:0 --chmod=0444 service.py observability.py .\n"
             "USER 10001:10001\n"
             "ENV PYTHONDONTWRITEBYTECODE=1\n"
             "EXPOSE 8000\n"
@@ -45,7 +47,7 @@ def verify_and_package(source):
                        env={"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1"},
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         git(path, "init", "-q")
-        git(path, "add", "service.py", "requirements.txt", "Dockerfile")
+        git(path, "add", "service.py", "observability.py", "requirements.txt", "Dockerfile")
         git(path, "-c", "user.name=AutoMonetizeSuite", "-c",
             "user.email=automation@example.invalid", "commit", "-qm", "Verified blueprint")
         sha = git(path, "rev-parse", "HEAD").decode().strip()
@@ -95,6 +97,9 @@ def step():
 
 
 if __name__ == "__main__":
+    from heartbeat import beat
     while True:
-        if not step():
+        worked=step()
+        beat()
+        if not worked:
             time.sleep(1)

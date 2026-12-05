@@ -10,6 +10,7 @@ from pathlib import Path
 
 import httpx
 from core import initialize, db
+from gateway_test_support import create_gateway_login, drop_gateway_login
 
 def run(*args, **kwargs):
     return subprocess.run(args, check=True, timeout=180, **kwargs)
@@ -50,6 +51,8 @@ def main():
     api = subprocess.Popen([sys.executable, "-m", "uvicorn", "core:app",
                             "--host", "127.0.0.1", "--port", "18081"], env=env)
     worker = subprocess.Popen([sys.executable, "worker.py"], env=worker_env)
+    gateway = None
+    gateway_login = None
     try:
         with httpx.Client(timeout=5, trust_env=False) as client, tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -57,7 +60,7 @@ def main():
             wait_health(client, base, api)
             headers = {"Authorization": "Bearer " + control_token}
             r = client.post(base + "/villas", headers=headers, json={
-                "tenant": "ci", "name": "network-" + uid,
+                "tenant": "ci-" + uid, "name": "network-" + uid,
                 "objective": "Respond to the user concisely."})
             r.raise_for_status()
             job = r.json()["id"]
@@ -113,16 +116,87 @@ def main():
                     assert response.status_code == 503
                     print("LIVE_LLM_GATE=NOT_RUN; missing-route failure verified")
             print("REAL_HTTP_DOCKER_GATE=PASS")
+            if live:
+                tenant="ci-"+uid
+                gateway_login,gateway_url=create_gateway_login()
+                gateway_env=dict(env,GATEWAY_DATABASE_URL=gateway_url,GATEWAY_ENABLED="1",GATEWAY_VILLA_ID=job,
+                    GATEWAY_VILLA_URL=villa,GATEWAY_VILLA_TOKEN=villa_token,GATEWAY_ALLOW_LOOPBACK="1",GATEWAY_REQUESTS_PER_MINUTE="1")
+                for secret_name in ("CONTROL_TOKEN","DATABASE_URL","STRIPE_SECRET_KEY","STRIPE_WEBHOOK_SECRET"):
+                    gateway_env.pop(secret_name,None)
+                gateway=subprocess.Popen([sys.executable,"-m","uvicorn","public_gateway:app",
+                    "--host","127.0.0.1","--port","18084"],env=gateway_env)
+                gbase="http://127.0.0.1:18084"
+                wait_health(client,gbase,gateway)
+                for private_path in ("/control/snapshot","/billing/revenue-summary","/villas/"+job,"/openapi.json"):
+                    assert client.get(gbase+private_path,headers=headers).status_code==404
+                assert client.post(gbase+"/billing/checkout",headers=headers,json={"tenant":tenant}).status_code==404
+                issued=client.post(base+"/villas/"+job+"/api-keys",headers=headers)
+                issued.raise_for_status()
+                key=issued.json()
+                auth={"Authorization":"Bearer "+key["api_key"]}
+                path=gbase+"/gateway/villas/"+job+"/generate"
+                assert client.post(path,json={"text":"hello"}).status_code==401
+                with httpx.Client(timeout=110,trust_env=False) as g:
+                    resp=g.post(path,headers=auth,json={"text":"Say hello."})
+                    resp.raise_for_status()
+                    assert resp.json()["output"].strip()
+                    rid=resp.json()["request_id"]
+                with db() as conn:
+                    row=conn.execute("SELECT source,outcome,units FROM billing_usage WHERE tenant=%s AND request_id=%s",(tenant,rid)).fetchone()
+                    assert row=={"source":"inference","outcome":"succeeded","units":1}
+                assert client.post(path,headers=auth,json={"text":"hello"}).status_code==429
+                fill_units=99
+                if local:
+                    gateway.terminate()
+                    gateway.wait(timeout=10)
+                    gateway_env.update(GATEWAY_REQUESTS_PER_MINUTE="30",
+                                       GATEWAY_BREAKER_FAILURES="2",GATEWAY_BREAKER_COOLDOWN_SECONDS="10")
+                    gateway=subprocess.Popen([sys.executable,"-m","uvicorn","public_gateway:app",
+                        "--host","127.0.0.1","--port","18084"],env=gateway_env)
+                    wait_health(client,gbase,gateway)
+                    run("docker","stop","-t","2",container)
+                    for _ in range(2):
+                        assert client.post(path,headers=auth,json={"text":"hello"}).status_code==502
+                    rejected=client.post(path,headers=auth,json={"text":"hello"})
+                    assert rejected.status_code==503 and int(rejected.headers["Retry-After"])>0
+                    with db() as conn:
+                        assert conn.execute("SELECT state FROM villa_circuit_breakers WHERE job_id=%s",(job,)).fetchone()["state"]=="open"
+                        assert conn.execute("SELECT count(*) AS n FROM billing_usage WHERE tenant=%s",(tenant,)).fetchone()["n"]==3
+                    run("docker","start",container)
+                    wait_health(client,villa)
+                    time.sleep(11)
+                    with httpx.Client(timeout=110,trust_env=False) as g:
+                        recovered=g.post(path,headers=auth,json={"text":"Say hello."})
+                        recovered.raise_for_status()
+                        assert recovered.json()["output"].strip()
+                    with db() as conn:
+                        state=conn.execute("SELECT state,failures FROM villa_circuit_breakers WHERE job_id=%s",(job,)).fetchone()
+                        assert state=={"state":"closed","failures":0}
+                        assert conn.execute("SELECT count(*) AS n FROM billing_usage WHERE tenant=%s",(tenant,)).fetchone()["n"]==4
+                    fill_units=96
+                    print("REAL_CONTAINER_OUTAGE_CIRCUIT_RECOVERY_GATE=PASS")
+                resp=client.post(base+"/billing/usage",headers=headers,json={
+                    "tenant":tenant,"units":fill_units,"request_id":str(uuid.uuid4())})
+                resp.raise_for_status()
+                assert client.post(path,headers=auth,json={"text":"hello"}).status_code==402
+                assert client.delete(base+"/villas/"+job+"/api-keys/"+key["id"],headers=headers).status_code==204
+                assert client.post(path,headers=auth,json={"text":"hello"}).status_code==401
+                print("REAL_GATEWAY_METERING_PAYWALL_GATE=PASS")
+                print("REAL_RESTRICTED_GATEWAY_INFERENCE_GATE=PASS")
     finally:
         subprocess.run(["docker", "rm", "-f", container], capture_output=True, timeout=15)
         subprocess.run(["docker", "image", "rm", image], capture_output=True, timeout=15)
-        for process in (api, worker):
+        for process in (api, worker, gateway):
+            if process is None:
+                continue
             process.terminate()
             try:
                 process.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
+        if gateway_login:
+            drop_gateway_login(gateway_login)
 
 if __name__ == "__main__":
     main()

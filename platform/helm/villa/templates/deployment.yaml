@@ -14,6 +14,13 @@ spec:
         app.kubernetes.io/instance: {{ .Release.Name }}
     spec:
       automountServiceAccountToken: false
+      {{- if .Values.architecture }}
+      {{- if not (has .Values.architecture (list "amd64" "arm64")) }}
+      {{- fail "architecture must be amd64 or arm64" }}
+      {{- end }}
+      nodeSelector:
+        kubernetes.io/arch: {{ .Values.architecture | quote }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -42,12 +49,19 @@ spec:
                   key: {{ $key }}
             {{- end }}
             {{- end }}
+          startupProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 3
+            failureThreshold: 40
           readinessProbe:
             httpGet: {path: /health, port: http}
             periodSeconds: 3
+            timeoutSeconds: 3
           livenessProbe:
-            tcpSocket: {port: http}
+            httpGet: {path: /health, port: http}
             periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

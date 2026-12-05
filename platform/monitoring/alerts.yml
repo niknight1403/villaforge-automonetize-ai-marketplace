@@ -1,0 +1,24 @@
+groups:
+  - name: automonetize
+    rules:
+      - alert: ControlPlaneMetricsUnavailable
+        expr: up{job="automonetize"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: Control plane metrics scrape unavailable
+      - alert: ControlPlaneHighErrorRate
+        expr: (sum(rate(ams_http_requests_total{status_class="5xx"}[5m])) / clamp_min(sum(rate(ams_http_requests_total[5m])), 0.001)) > 0.05 and sum(increase(ams_http_requests_total[5m])) >= 20
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: HTTP server error rate exceeds five percent
+      - alert: ControlPlaneHighLatency
+        expr: histogram_quantile(0.95, sum by (le) (rate(ams_http_request_duration_seconds_bucket{route!~"/gateway/.*"}[5m]))) > 2
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Non-inference API p95 latency exceeds two seconds

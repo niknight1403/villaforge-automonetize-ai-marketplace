@@ -13,7 +13,24 @@ from pydantic import BaseModel, Field
 from psycopg.types.json import Jsonb
 from growth import PricingObservation, recommend
 
-app = FastAPI(title="AutoMonetizeSuite control API", version="0.1.0")
+PLATFORM_VERSION = Path(__file__).with_name("VERSION").read_text().strip()
+app = FastAPI(title="AutoMonetizeSuite control API", version=PLATFORM_VERSION)
+from billing import router as billing_router
+app.include_router(billing_router)
+from gateway import router as gateway_router, public_router
+app.include_router(gateway_router)
+app.include_router(public_router)
+from payg import router as payg_router
+app.include_router(payg_router)
+from control_center import router as control_router
+app.include_router(control_router)
+from telemetry import Observe, router as metrics_router
+app.include_router(metrics_router)
+app.add_middleware(Observe)
+from observability import TraceHTTP
+app.add_middleware(TraceHTTP)
+from identity import router as identity_router
+app.include_router(identity_router)
 PUBLIC = "id,tenant,name,objective,state,git_sha,attempts,error_code,created_at,updated_at"
 
 
@@ -26,6 +43,10 @@ def db():
 
 def initialize():
     with db() as conn:
+        # Serialize schema changes across independently started migration jobs.
+        conn.execute("SET LOCAL lock_timeout = '10s'")
+        conn.execute("SET LOCAL statement_timeout = '90s'")
+        conn.execute("SELECT pg_advisory_xact_lock(427681901)")
         conn.execute(Path(__file__).with_name("schema.sql").read_text())
 
 
@@ -41,6 +62,11 @@ class VillaRequest(BaseModel):
     tenant: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
     name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
     objective: str = Field(min_length=1, max_length=4000)
+
+
+@app.get("/live")
+async def live():
+    return {"status":"ok"}
 
 
 @app.get("/health")

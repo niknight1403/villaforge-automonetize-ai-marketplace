@@ -1,0 +1,14 @@
+apiVersion: 1
+datasources:
+  - name: AutoMonetize Loki
+    uid: ams-loki
+    type: loki
+    access: proxy
+    url: http://loki:3100
+    editable: false
+  - name: AutoMonetize Tempo
+    uid: ams-tempo
+    type: tempo
+    access: proxy
+    url: http://tempo:3200
+    editable: false
