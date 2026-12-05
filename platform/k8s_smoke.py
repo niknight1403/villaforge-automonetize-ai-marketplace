@@ -117,7 +117,7 @@ def main():
             previous=int(history()[-1]["revision"])
             try:
                 _rollout(CONTEXT,NS,"generated-villa","villa-rollback-test",
-                         result["image"],villa_token,enable_llm=False,pull_policy="Never")
+                         result["image"],villa_token,enable_llm=False,pull_policy="Never",architecture="amd64")
             except httpx.HTTPStatusError as exc:
                 assert exc.response.status_code==401
             else:
