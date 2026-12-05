@@ -8,6 +8,7 @@ from pathlib import Path
 import httpx
 from provision_villa import provision
 from release_villa import _rollout
+from protected_control import upgrade as control_upgrade
 
 CONTEXT = "kind-automonetize-ci"
 NS = "automonetize-ci"
@@ -218,6 +219,25 @@ def main():
             assert duplicate.json()["duplicate"] is True
             assert client.get(control+"/billing/accounts/ci-upgrade",headers=headers).json()["used"]==7
             print("REAL_CONTROL_PLANE_HELM_UPGRADE_PERSISTENCE_GATE=PASS")
+            p.terminate()
+            p.wait(timeout=10)
+            forwards.remove(p)
+            version=Path("VERSION").read_text().strip()
+            control_upgrade(CONTEXT,NS,"suite","automonetize-runtime","automonetize-phase1:ci",
+                            "amd64",token,job,"ci-upgrade",version,ci=True)
+            # Same real database, intentionally wrong API token in disposable
+            # test namespace. Helm succeeds, authenticated HTTP acceptance fails.
+            apply({"apiVersion":"v1","kind":"Secret","metadata":{"name":"control-rollback-test"},
+                   "stringData":{"DATABASE_URL":"postgresql://villas:"+password+"@postgres:5432/villas",
+                                 "CONTROL_TOKEN":secrets.token_hex(32)}})
+            try:
+                control_upgrade(CONTEXT,NS,"suite","control-rollback-test","automonetize-phase1:ci",
+                                "amd64",token,job,"ci-upgrade",version,ci=True)
+            except httpx.HTTPStatusError as exc:
+                assert exc.response.status_code==401
+            else:
+                raise RuntimeError("Unexpected successful control rollout with wrong token")
+            print("REAL_PROTECTED_CONTROL_UPGRADE_ROLLBACK_GATE=PASS")
     finally:
         for p in forwards:
             p.terminate()
