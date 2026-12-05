@@ -275,10 +275,10 @@ def account_status(tenant:str,authorization:str|None=Header(default=None)):
 def sync_subscription(conn,account,sid):
     sid=stripe_id(sid,"sub_")
     sub=stripe_call("GET","subscriptions/"+sid)
-    if sub.get("id")!=sid or sub.get("customer")!=account["stripe_customer"] or sub.get("metadata",{}).get("tenant")!=account["tenant"]:
+    if sub.get("livemode") is not False or sub.get("id")!=sid or sub.get("customer")!=account["stripe_customer"] or sub.get("metadata",{}).get("tenant")!=account["tenant"]:
         raise HTTPException(409,"Subscription ownership mismatch")
     items=sub.get("items",{}).get("data",[])
-    pid=items[0].get("price",{}).get("id") if len(items)==1 and items[0].get("quantity")==1 else None
+    pid=items[0].get("price",{}).get("id") if sub.get("items",{}).get("has_more") is False and len(items)==1 and items[0].get("quantity")==1 else None
     status=sub.get("status","unknown")
     end=sub.get("current_period_end")
     try:
