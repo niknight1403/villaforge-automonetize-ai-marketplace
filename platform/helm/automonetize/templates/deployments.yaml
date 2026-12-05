@@ -66,6 +66,9 @@ spec:
                 secretKeyRef:
                   name: {{ $root.Values.existingSecret | quote }}
                   key: CONTROL_TOKEN
+            {{- if $root.Values.customer.enabled }}
+            {{- include "automonetize.customerIdentity" $root | nindent 12 }}
+            {{- end }}
             {{- else if eq $role "worker" }}
             - name: SWARM_PLANNER_MODE
               value: {{ $root.Values.plannerMode | quote }}
@@ -87,8 +90,21 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- if and (eq $role "api") $root.Values.customer.enabled }}
+            - name: issuer-key
+              mountPath: /etc/ams/identity
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir:
             sizeLimit: 128Mi
+        {{- if and (eq $role "api") $root.Values.customer.enabled }}
+        - name: issuer-key
+          configMap:
+            name: {{ required "customer.publicKeyConfigMap required" $root.Values.customer.publicKeyConfigMap | quote }}
+            items:
+              - key: public.pem
+                path: public.pem
+        {{- end }}
 {{- end }}
