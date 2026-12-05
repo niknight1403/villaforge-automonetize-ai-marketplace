@@ -38,7 +38,7 @@ def run(*args, **kwargs):
     return subprocess.run(args, check=True, timeout=360, **kwargs)
 
 
-def smoke(context, namespace, release, token):
+def smoke(context, namespace, release, token, *, expect_model=True):
     # Reserve a candidate loopback port; a collision fails readiness, never passes.
     with socket.socket() as sock:
         sock.bind(("127.0.0.1",0))
@@ -70,6 +70,10 @@ def smoke(context, namespace, release, token):
         with httpx.Client(timeout=100,trust_env=False) as client:
             r=client.post(base+"/generate",json={"text":"Say hello."},
                           headers={"Authorization":"Bearer "+token})
+            if not expect_model:
+                if r.status_code != 503:
+                    raise RuntimeError("Expected unconfigured-model response during recovery")
+                return
             r.raise_for_status()
             output=r.json().get("output")
             if not isinstance(output,str) or not output.strip():
@@ -83,15 +87,22 @@ def smoke(context, namespace, release, token):
             process.wait()
 
 
-def release_villa(context, namespace, release, secret, image, token):
-    validate(context,namespace,release,secret,image)
-    if len(token)<32:
-        raise ValueError("Runtime bearer token required")
-    _rollout(context, namespace, release, secret, image, token, enable_llm=True)
-    print("PRODUCTION_VILLA_HTTP_LLM_GATE=PASS")
+def release_villa(*args, **kwargs):
+    raise ValueError("Direct production rollout disabled; use protected_release.py with signed evidence")
 
 
-def _rollout(context, namespace, release, secret, image, token, *, enable_llm, pull_policy="IfNotPresent"):
+def deployment_identity(context, namespace, release):
+    result=run("kubectl","--context",context,"-n",namespace,"get","deployment/"+release,"-o","json",capture_output=True,text=True)
+    spec=json.loads(result.stdout)["spec"]["template"]["spec"]
+    containers=spec["containers"]
+    if len(containers)!=1 or containers[0]["name"]!="villa":
+        raise RuntimeError("Unexpected Villa deployment topology")
+    container=containers[0]
+    return {"image":container["image"],"env":container.get("env",[]),
+            "nodeSelector":spec.get("nodeSelector",{}),"pullPolicy":container.get("imagePullPolicy")}
+
+
+def _rollout(context, namespace, release, secret, image, token, *, enable_llm, pull_policy="IfNotPresent", architecture=None):
     """Internal shared release mechanism. Public entry point enforces production approval."""
     helm=("helm","--kube-context",context,"-n",namespace)
     # List failures are fatal; never treat an unavailable cluster as a new release.
@@ -99,21 +110,39 @@ def _rollout(context, namespace, release, secret, image, token, *, enable_llm, p
                capture_output=True,text=True)
     records=json.loads(result.stdout)
     previous=None
+    previous_identity=None
     if records:
         if len(records)!=1 or records[0]["status"]!="deployed":
             raise RuntimeError("Existing release requires operator recovery")
         previous=str(int(records[0]["revision"]))
+        previous_identity=deployment_identity(context,namespace,release)
+        old_model=any(e["name"]=="APPROVED_LLM_MODEL" for e in previous_identity["env"])
+        smoke(context,namespace,release,token,expect_model=old_model)
+    architecture_args=[]
+    if architecture is not None:
+        if architecture not in {"amd64","arm64"}:
+            raise ValueError("Unsupported architecture")
+        architecture_args=["--set-string","architecture="+architecture]
     run(*helm,"upgrade","--install",release,str(CHART),"--atomic","--timeout","4m",
         "--set-string","image="+image,"--set-string","existingSecret="+secret,
         "--set-string","imagePullPolicy="+pull_policy,
-        "--set","enableLLM="+str(enable_llm).lower())
+        "--set","enableLLM="+str(enable_llm).lower(),*architecture_args)
     try:
         run("kubectl","--context",context,"-n",namespace,"rollout","status",
             "deployment/"+release,"--timeout=120s")
+        identity=deployment_identity(context,namespace,release)
+        if identity["image"]!=image or (architecture is not None and identity["nodeSelector"].get("kubernetes.io/arch")!=architecture):
+            raise RuntimeError("Deployed image or architecture differs from approved target")
         smoke(context,namespace,release,token)
     except Exception:
         if previous is not None:
             run(*helm,"rollback",release,previous,"--wait","--timeout","4m")
+            run("kubectl","--context",context,"-n",namespace,"rollout","status",
+                "deployment/"+release,"--timeout=120s")
+            if deployment_identity(context,namespace,release)!=previous_identity:
+                raise RuntimeError("Rollback identity mismatch; operator recovery required")
+            smoke(context,namespace,release,token,expect_model=old_model)
+            print("VERIFIED_VILLA_ROLLBACK_GATE=PASS")
         else:
             run(*helm,"uninstall",release,"--wait","--timeout","4m")
         raise
