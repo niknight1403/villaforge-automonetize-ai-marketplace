@@ -14,6 +14,13 @@ spec:
         app.kubernetes.io/instance: {{ .Release.Name }}
     spec:
       automountServiceAccountToken: false
+      {{- if .Values.architecture }}
+      {{- if not (has .Values.architecture (list "amd64" "arm64")) }}
+      {{- fail "architecture must be amd64 or arm64" }}
+      {{- end }}
+      nodeSelector:
+        kubernetes.io/arch: {{ .Values.architecture | quote }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
