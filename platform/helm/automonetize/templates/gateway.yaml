@@ -1,0 +1,81 @@
+{{- if .Values.gateway.enabled }}
+{{- $secret := required "gateway.existingSecret required" .Values.gateway.existingSecret }}
+{{- if or (eq $secret .Values.existingSecret) (eq $secret .Values.customer.existingSecret) }}
+{{- fail "gateway requires a separate restricted runtime Secret" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-gateway
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: gateway
+    spec:
+      automountServiceAccountToken: false
+      {{- include "automonetize.architecture" . | nindent 6 }}
+      securityContext:
+        {{- include "automonetize.podSecurity" . | nindent 8 }}
+      containers:
+        - name: gateway
+          image: {{ .Values.image | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: ["uvicorn","public_gateway:app","--host","0.0.0.0","--port","8000","--no-access-log"]
+          ports:
+            - name: http
+              containerPort: 8000
+          env:
+            - name: GATEWAY_ENABLED
+              value: "1"
+            - name: GATEWAY_TEST_ENTITLEMENTS
+              value: "0"
+            - name: GATEWAY_TEST_PAYG
+              value: "0"
+            {{- range $key := list "GATEWAY_DATABASE_URL" "GATEWAY_VILLA_ID" "GATEWAY_VILLA_URL" "GATEWAY_VILLA_TOKEN" }}
+            - name: {{ $key }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret | quote }}
+                  key: {{ $key }}
+            {{- end }}
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+          securityContext:
+            {{- include "automonetize.containerSecurity" . | nindent 12 }}
+          startupProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 3
+            failureThreshold: 40
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests: {cpu: "50m", memory: "64Mi"}
+            limits: {cpu: "500m", memory: "256Mi"}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-gateway
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: gateway
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+{{- end }}
