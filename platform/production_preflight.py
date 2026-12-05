@@ -66,7 +66,7 @@ def preflight(raw,signature,key,amd64,arm64,sha,run,attempt):
     for architecture,root in (("amd64",amd64),("arm64",arm64)):
         images[architecture]={kind:inspect_archive(Path(root)/"archives"/(kind+".tar.gz"),architecture,kind,data["images"][architecture][kind]) for kind in TAGS}
     return {"schema":1,"kind":"verified-release-import-plan","tested_sha":sha,"run_id":run,
-            "run_attempt":attempt,"images":images,"candidate_signature_verified":True,
+            "run_attempt":attempt,"version":data["version"],"images":images,"candidate_signature_verified":True,
             "production_approved":False,"registry_digest_verified":False,
             "external_stripe_verified":False,"production_cluster_verified":False}
 
