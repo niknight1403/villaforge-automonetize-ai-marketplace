@@ -2,6 +2,7 @@
 import os
 import re
 from uuid import UUID
+from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import Field
 from billing import Tenant, database, operator, stripe_config, stripe_call, stripe_id, return_url
@@ -57,6 +58,8 @@ def checkout(body:Purchase, authorization:str|None=Header(default=None)):
             if session.get("status")!="open":
                 raise HTTPException(409,"Checkout closed; reconcile or use a new order")
             return {"order_id":body.order_id,"url":session["url"],"test_mode":True}
+        if datetime.now(timezone.utc)-order["created_at"]>=timedelta(hours=23):
+            raise HTTPException(409,"Unrecorded checkout outside safe retry window; operator review required")
         if (order["price_id"],order["units"],order["amount_cents"])!=(price,units,amount):
             raise HTTPException(409,"Pack changed; use a new order")
         customer=account["stripe_customer"]
@@ -97,13 +100,33 @@ def settle(conn,order_id,session_id):
     items=lines.get("data",[])
     if session.get("amount_total")!=order["amount_cents"] or session.get("currency")!="usd" or lines.get("has_more") or len(items)!=1 or items[0].get("quantity")!=1 or items[0].get("price",{}).get("id")!=order["price_id"]:
         raise HTTPException(409,"Payment amount or pack mismatch")
-    intent=stripe_call("GET","payment_intents/"+stripe_id(session.get("payment_intent"),"pi_"))
+    intent_id=stripe_id(session.get("payment_intent"),"pi_")
+    intent=stripe_call("GET","payment_intents/"+intent_id)
     charge_id=stripe_id(intent.get("latest_charge"),"ch_")
+    # Account and order are locked above. Coordinate settlement with adverse events.
+    lock_charge(conn,charge_id)
     charge=stripe_call("GET","charges/"+charge_id)
-    if intent.get("status")!="succeeded" or charge.get("paid") is not True or charge.get("disputed") or charge.get("amount_refunded")!=0 or charge.get("amount")!=order["amount_cents"] or charge.get("currency")!="usd":
-        raise HTTPException(409,"Payment not eligible for credit")
+    if intent.get("livemode") is not False or intent.get("id")!=intent_id or intent.get("customer")!=order["stripe_customer"] or intent.get("status")!="succeeded" or intent.get("amount_received")!=order["amount_cents"] or intent.get("currency")!="usd" or charge.get("livemode") is not False or charge.get("id")!=charge_id or charge.get("customer")!=order["stripe_customer"] or charge.get("payment_intent")!=intent_id or charge.get("paid") is not True or charge.get("amount")!=order["amount_cents"] or charge.get("currency")!="usd":
+        raise HTTPException(409,"Payment identity or amount mismatch")
+    adverse=charge.get("disputed") is not False or charge.get("amount_refunded")!=0
+    return finalize_credit(conn,order,charge_id,adverse)
+
+def lock_charge(conn,charge_id):
+    charge_id=stripe_id(charge_id,"ch_")
+    conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 421719))",(charge_id,))
+
+def finalize_credit(conn,order,charge_id,adverse=False):
+    """Requires account, order and charge locks; no external I/O."""
+    if order["state"]!="pending":
+        raise HTTPException(409,"Order not pending")
+    risk=conn.execute("SELECT 1 FROM billing_charge_risks WHERE stripe_charge=%s",(charge_id,)).fetchone()
+    if adverse or risk:
+        conn.execute("INSERT INTO billing_charge_risks(stripe_charge) VALUES (%s) ON CONFLICT DO NOTHING",(charge_id,))
+        conn.execute("UPDATE billing_accounts SET credits_frozen=true WHERE tenant=%s",(order["tenant"],))
+        conn.execute("UPDATE billing_credit_orders SET state='review',stripe_charge=%s WHERE id=%s",(charge_id,order["id"]))
+        return {"credited":False,"status":"review"}
     conn.execute("UPDATE billing_accounts SET credit_units=credit_units+%s WHERE tenant=%s",(order["units"],order["tenant"]))
-    conn.execute("UPDATE billing_credit_orders SET state='credited',credited_at=now(),stripe_charge=%s WHERE id=%s",(charge_id,order_id))
+    conn.execute("UPDATE billing_credit_orders SET state='credited',credited_at=now(),stripe_charge=%s WHERE id=%s",(charge_id,order["id"]))
     return {"credited":True,"units":order["units"]}
 
 @router.post("/payg/{order_id}/reconcile")
@@ -127,11 +150,21 @@ def extra_units(account,used,limit,units):
 def flag_charge(conn,charge_id):
     charge_id=stripe_id(charge_id,"ch_")
     order=conn.execute("SELECT id,tenant FROM billing_credit_orders WHERE stripe_charge=%s",(charge_id,)).fetchone()
-    if not order:
-        return
-    conn.execute("SELECT tenant FROM billing_accounts WHERE tenant=%s FOR UPDATE",(order["tenant"],))
-    conn.execute("UPDATE billing_accounts SET credits_frozen=true WHERE tenant=%s",(order["tenant"],))
-    conn.execute("UPDATE billing_credit_orders SET state='review' WHERE id=%s",(order["id"],))
+    if order:
+        conn.execute("SELECT tenant FROM billing_accounts WHERE tenant=%s FOR UPDATE",(order["tenant"],))
+        lock_charge(conn,charge_id)
+    else:
+        lock_charge(conn,charge_id)
+        # Recheck after acquiring the lock: settlement might have committed.
+        order=conn.execute("SELECT id,tenant FROM billing_credit_orders WHERE stripe_charge=%s",(charge_id,)).fetchone()
+        if order:
+            # Do not invert account/charge lock ordering. Retry the entire
+            # webhook transaction, including event deduplication.
+            raise HTTPException(503,"Concurrent settlement; retry event")
+    conn.execute("INSERT INTO billing_charge_risks(stripe_charge) VALUES (%s) ON CONFLICT DO NOTHING",(charge_id,))
+    if order:
+        conn.execute("UPDATE billing_accounts SET credits_frozen=true WHERE tenant=%s",(order["tenant"],))
+        conn.execute("UPDATE billing_credit_orders SET state='review' WHERE id=%s",(order["id"],))
 
 @router.get("/revenue-summary")
 def revenue(authorization:str|None=Header(default=None)):
