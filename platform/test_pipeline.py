@@ -34,3 +34,122 @@ def test_real_postgres_villa_pipeline(tmp_path):
         bundle.write_bytes(result.content)
         subprocess.run(["git","clone",str(bundle),str(tmp_path / "clone")], check=True)
         assert (tmp_path / "clone" / "service.py").is_file()
+
+
+def test_scheduler_atomic_and_cancel(monkeypatch):
+    from datetime import datetime, timezone
+    from concurrent.futures import ThreadPoolExecutor
+    from scheduler import tick
+    from core import db
+    initialize()
+    monkeypatch.setenv("CONTROL_TOKEN", secrets.token_hex(32))
+    headers = {"Authorization":"Bearer "+os.environ["CONTROL_TOKEN"]}
+    tenant = "sched-"+uuid.uuid4().hex
+    with TestClient(app) as client:
+        body = {"tenant":tenant,"objective":"Summarize text","interval_seconds":60,
+                "runs":2,"start_at":datetime.now(timezone.utc).isoformat()}
+        assert client.post("/schedules",json=body).status_code == 401
+        r = client.post("/schedules",json=body,headers=headers)
+        assert r.status_code == 201
+        sid = r.json()["id"]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            outcomes = list(pool.map(lambda _:tick(),range(4)))
+        assert sum(outcomes)==1
+        assert client.get("/schedules/"+sid,headers=headers).json()["remaining"]==1
+        with db() as conn:
+            jobs = conn.execute("SELECT id FROM villa_jobs WHERE tenant=%s",(tenant,)).fetchall()
+        assert len(jobs)==1
+        for _ in range(3):
+            assert step()
+        event = client.get("/villas/"+str(jobs[0]["id"])+"/events",headers=headers).json()
+        assert [x["agent_role"] for x in event]==["scheduler","planner-architect","builder","qa-verifier"]
+        assert client.delete("/schedules/"+sid,headers=headers).status_code==204
+        assert client.get("/schedules/"+sid,headers=headers).json()["remaining"]==0
+        assert not tick()
+
+
+def test_live_planner_fails_closed(monkeypatch):
+    import pytest
+    from swarm import planner, PlanningError
+    monkeypatch.setenv("SWARM_PLANNER_MODE","live")
+    monkeypatch.delenv("APPROVED_LLM_URL",raising=False)
+    with pytest.raises(PlanningError):
+        planner({"name":"test","objective":"hello"})
+
+
+def test_trusted_source_repair(monkeypatch):
+    from core import db
+    initialize()
+    monkeypatch.setenv("CONTROL_TOKEN", secrets.token_hex(32))
+    monkeypatch.setenv("SWARM_PLANNER_MODE","blueprint")
+    headers={"Authorization":"Bearer "+os.environ["CONTROL_TOKEN"]}
+    with TestClient(app) as client:
+        result=client.post("/villas",headers=headers,json={"tenant":"ci",
+            "name":"repair-"+uuid.uuid4().hex,"objective":"Summarize text"})
+        assert result.status_code==202
+        job=result.json()["id"]
+        assert step()
+        assert step()
+        with db() as conn:
+            conn.execute("UPDATE villa_jobs SET source=%s WHERE id=%s",
+                         ("raise RuntimeError('untrusted source')",job))
+        assert step()
+        assert client.get("/villas/"+job,headers=headers).json()["state"]=="verified"
+        event=client.get("/villas/"+job+"/events",headers=headers).json()
+        assert any(x["agent_role"]=="trusted-repair" for x in event)
+
+
+def test_growth_pricing_ledger(monkeypatch):
+    initialize()
+    monkeypatch.setenv("CONTROL_TOKEN", secrets.token_hex(32))
+    monkeypatch.setenv("SWARM_PLANNER_MODE","blueprint")
+    headers={"Authorization":"Bearer "+os.environ["CONTROL_TOKEN"]}
+    with TestClient(app) as client:
+        r=client.post("/villas",headers=headers,json={"tenant":"ci",
+            "name":"growth-"+uuid.uuid4().hex,"objective":"Summarize text"})
+        assert r.status_code==202
+        job=r.json()["id"]
+        path="/villas/"+job+"/pricing-proposals"
+        data={"observation_id":str(uuid.uuid4()),"period_start":"2020-01-01T00:00:00Z",
+              "period_end":"2020-01-02T00:00:00Z","requests":1000,
+              "variable_cost_cents":100,"fixed_cost_cents":200,"included_requests":1000,
+              "target_margin_bps":5000,"fee_bps":300,"fee_fixed_cents":30,
+              "max_price_cents":1000,"visitors":100,"conversions":5,
+              "source_reference":"ci-test-fixture-not-revenue"}
+        assert client.post(path,json=data).status_code==401
+        assert client.post(path,json=data,headers=headers).status_code==409
+        for _ in range(3):
+            assert step()
+        r=client.post(path,json=data,headers=headers)
+        assert r.status_code==201
+        result=r.json()
+        p=result["proposal"]
+        assert p["estimated_cost_cents"]==300
+        assert p["estimated_margin_bps"]>=5000
+        assert p["conversion_bps"]==500 and p["published"] is False
+        assert client.post(path,json=data,headers=headers).json()==result
+        assert client.post(path,json={**data,"visitors":101},headers=headers).status_code==409
+        bad={**data,"observation_id":str(uuid.uuid4()),"max_price_cents":10}
+        assert client.post(path,json=bad,headers=headers).json()["proposal"]["status"]=="margin_infeasible"
+        assert len(client.get(path,headers=headers).json())==2
+        assert client.post(path,json={**data,"conversions":101},headers=headers).status_code==422
+
+
+def test_repeatable_concurrent_migration_preserves_data():
+    from concurrent.futures import ThreadPoolExecutor
+    from core import db
+    from release_version import base_version
+    initialize()
+    tenant="migration-"+uuid.uuid4().hex
+    with db() as conn:
+        conn.execute("INSERT INTO billing_accounts(tenant,credit_units) VALUES (%s,17)",(tenant,))
+    # These are actual concurrent PostgreSQL migration transactions.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(lambda _:initialize(),range(4)))
+    with db() as conn:
+        row=conn.execute("SELECT credit_units FROM billing_accounts WHERE tenant=%s",(tenant,)).fetchone()
+        assert row["credit_units"]==17
+        assert conn.execute("SELECT count(*) AS n FROM billing_accounts WHERE tenant=%s",(tenant,)).fetchone()["n"]==1
+    with TestClient(app) as client:
+        assert client.get("/openapi.json").json()["info"]["version"]==base_version()
+        assert client.get("/health").json()=={"status":"ok"}

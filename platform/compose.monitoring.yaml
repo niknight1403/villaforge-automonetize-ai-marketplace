@@ -1,0 +1,68 @@
+services:
+  api:
+    environment:
+      METRICS_TOKEN: ${METRICS_TOKEN:?set METRICS_TOKEN}
+      AMS_SERVICE_NAME: ams-control
+      AMS_TRACE_ENDPOINT: http://tempo:4318/v1/traces
+      AMS_LOG_ENDPOINT: http://loki:3100/otlp/v1/logs
+  prometheus:
+    image: prom/prometheus:v3.4.0
+    profiles: ["monitoring"]
+    ports: ["127.0.0.1:9090:9090"]
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+      - ${METRICS_TOKEN_FILE:?set METRICS_TOKEN_FILE}:/run/secrets/metrics-token:ro
+    command: ["--config.file=/etc/prometheus/prometheus.yml","--storage.tsdb.retention.time=7d"]
+    depends_on:
+      api:
+        condition: service_started
+    cpus: 0.5
+    mem_limit: 256m
+    security_opt: ["no-new-privileges:true"]
+  grafana:
+    image: grafana/grafana:12.0.0
+    profiles: ["monitoring"]
+    ports: ["127.0.0.1:3000:3000"]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana-password
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - ${GRAFANA_PASSWORD_FILE:?set GRAFANA_PASSWORD_FILE}:/run/secrets/grafana-password:ro
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    cpus: 0.5
+    mem_limit: 384m
+    security_opt: ["no-new-privileges:true"]
+  loki:
+    image: grafana/loki:3.4.3
+    profiles: ["monitoring"]
+    ports: ["127.0.0.1:3100:3100"]
+    command: ["-config.file=/etc/loki/local.yaml"]
+    volumes:
+      - ./monitoring/loki.yaml:/etc/loki/local.yaml:ro
+    tmpfs: ["/loki:uid=10001,gid=10001,mode=0700,size=256m"]
+    cpus: 0.5
+    mem_limit: 512m
+    security_opt: ["no-new-privileges:true"]
+  tempo:
+    image: grafana/tempo:2.7.2
+    profiles: ["monitoring"]
+    ports: ["127.0.0.1:3200:3200"]
+    command: ["-config.file=/etc/tempo/local.yaml"]
+    volumes:
+      - ./monitoring/tempo.yaml:/etc/tempo/local.yaml:ro
+    tmpfs: ["/tmp/tempo:uid=10001,gid=10001,mode=0700,size=256m"]
+    cpus: 0.5
+    mem_limit: 512m
+    security_opt: ["no-new-privileges:true"]
+volumes:
+  prometheus-data:
+  grafana-data:

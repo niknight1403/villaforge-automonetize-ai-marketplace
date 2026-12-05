@@ -1,0 +1,29 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-migrate
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 120
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      {{- include "automonetize.architecture" . | nindent 6 }}
+      securityContext:
+        {{- include "automonetize.podSecurity" . | nindent 8 }}
+      containers:
+        - name: migrate
+          image: {{ .Values.image | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: ["python","-c","from core import initialize; initialize()"]
+          env:
+            {{- include "automonetize.dbEnv" . | nindent 12 }}
+          securityContext:
+            {{- include "automonetize.containerSecurity" . | nindent 12 }}
+          resources:
+            requests: {cpu: "50m", memory: "64Mi"}
+            limits: {cpu: "500m", memory: "256Mi"}

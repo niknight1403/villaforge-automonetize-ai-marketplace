@@ -1,0 +1,16 @@
+image: automonetize-phase1:ci
+imagePullPolicy: IfNotPresent
+architecture: ""
+existingSecret: automonetize-runtime
+apiReplicas: 2
+workerReplicas: 2
+plannerMode: blueprint
+customer:
+  enabled: false
+  existingSecret: ""
+  publicKeyConfigMap: ""
+  issuer: ""
+  audience: ""
+gateway:
+  enabled: false
+  existingSecret: ""

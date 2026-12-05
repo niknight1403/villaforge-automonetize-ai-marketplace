@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="de">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>AutoMonetize Revenue Control</title><link rel="stylesheet" href="/control/dashboard.css"><script defer src="/control/dashboard.js"></script></head>
+<body><main>
+<header><p class="eyebrow">AUTOMONETIZE / CONTROL PLANE</p><h1>Revenue Control Center</h1><p>Operative Daten · Stripe-Testmodus · keine realen Umsatzangaben</p></header>
+<section class="auth" aria-label="Operator-Zugang"><label for="token">Operator-Token</label><input id="token" type="password" autocomplete="off" spellcheck="false"><button id="connect">Verbinden</button><button id="disconnect">Trennen</button><p id="status" role="status">Nicht verbunden</p></section>
+<section id="data" hidden>
+<p id="time"></p>
+<div class="grid">
+<article><h2>Test-MRR</h2><strong id="mrr"></strong></article>
+<article><h2>Test-ARR</h2><strong id="arr"></strong></article>
+<article><h2>Erfasste Kosten / Monat</h2><strong id="cost"></strong></article>
+<article><h2>Echte Einnahmen</h2><strong>Nicht verifiziert</strong></article>
+<article><h2>KI-Anfragen erfolgreich</h2><strong id="success"></strong></article>
+<article><h2>Verbrauchte Guthabeneinheiten</h2><strong id="credits"></strong></article>
+</div>
+<section class="panel"><h2>Villa-Status</h2><ul id="villas"></ul></section>
+<section class="panel"><h2>Warnungen</h2><ul id="alerts"></ul></section>
+<section class="panel"><h2>Kosten nach Kategorie</h2><ul id="costs"></ul><p>Manuell belegte Teilkosten. Vollständigkeit und tatsächliche Marge nicht bestätigt.</p></section>
+<p>MRR und ARR sind Brutto-Test-Run-Rates, keine vereinnahmten Zahlungen.</p>
+</section>
+</main></body></html>
