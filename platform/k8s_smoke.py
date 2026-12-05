@@ -282,6 +282,53 @@ def main():
             assert client.post(control+"/identities/revoke",headers=headers,json={"tenant":"ci","subject":"subject-a"}).status_code==204
             assert client.get(customer+"/customer/me",headers=customer_auth("subject-a")).status_code==403
             print("REAL_KUBERNETES_CUSTOMER_ISOLATION_GATE=PASS")
+            # Exercise the isolated gateway deployment and admission boundaries.
+            # The generated Villa in this drill does not provide TLS or live LLM.
+            # Exhaust the free quota before testing; no outbound inference is claimed.
+            gateway_password=secrets.token_hex(32)
+            sql=Path("gateway_role.sql").read_text()+"\nCREATE ROLE ams_ci_gateway LOGIN PASSWORD '"+gateway_password+"';\nGRANT ams_gateway_runtime TO ams_ci_gateway;\n"
+            kube("exec","-i","deployment/postgres","--","psql","-U","villas","-d","villas","-v","ON_ERROR_STOP=1",
+                 input=sql,text=True,stdout=subprocess.DEVNULL)
+            apply({"apiVersion":"v1","kind":"Secret","metadata":{"name":"gateway-runtime"},
+                   "stringData":{"GATEWAY_DATABASE_URL":"postgresql://ams_ci_gateway:"+gateway_password+"@postgres:5432/villas",
+                                 "GATEWAY_VILLA_ID":job,"GATEWAY_VILLA_URL":"https://generated-villa.automonetize-ci.svc.cluster.local:8000",
+                                 "GATEWAY_VILLA_TOKEN":villa_token}})
+            for proc in list(forwards):
+                proc.terminate()
+                proc.wait(timeout=10)
+                forwards.remove(proc)
+            cmd(*helm,"upgrade","suite","helm/automonetize","--reuse-values","--atomic","--timeout","4m",
+                "--set","gateway.enabled=true","--set-string","gateway.existingSecret=gateway-runtime")
+            kube("rollout","status","deployment/suite-gateway","--timeout=120s")
+            spec=json.loads(kube("get","deployment/suite-gateway","-o","json",capture_output=True,text=True).stdout)["spec"]["template"]["spec"]
+            names={e["name"] for e in spec["containers"][0]["env"]}
+            assert not names.intersection({"DATABASE_URL","CONTROL_TOKEN","STRIPE_SECRET_KEY","STRIPE_WEBHOOK_SECRET","CUSTOMER_DATABASE_URL"})
+            assert spec["automountServiceAccountToken"] is False
+            p=forward("suite-api",18082)
+            forwards.append(p)
+            wait_http(client,control,p)
+            gp=forward("suite-gateway",18085)
+            forwards.append(gp)
+            gateway="http://127.0.0.1:18085"
+            wait_http(client,gateway,gp)
+            account=client.get(control+"/billing/accounts/ci",headers=headers)
+            account.raise_for_status()
+            remaining=account.json()["remaining"]
+            if remaining:
+                client.post(control+"/billing/usage",headers=headers,json={"tenant":"ci","request_id":str(uuid.uuid4()),"units":remaining}).raise_for_status()
+            issued=client.post(control+"/villas/"+job+"/api-keys",headers=headers)
+            issued.raise_for_status()
+            key=issued.json()
+            path=gateway+"/gateway/villas/"+job+"/generate"
+            auth={"Authorization":"Bearer "+key["api_key"]}
+            assert client.post(path,json={"text":"hello"}).status_code==401
+            assert client.post(path,headers=auth,json={"text":"hello"}).status_code==402
+            assert client.get(gateway+"/control/snapshot",headers=headers).status_code==404
+            assert client.get(gateway+"/openapi.json").status_code==404
+            assert client.delete(control+"/villas/"+job+"/api-keys/"+key["id"],headers=headers).status_code==204
+            assert client.post(path,headers=auth,json={"text":"hello"}).status_code==401
+            assert client.get(control+"/billing/accounts/ci",headers=headers).json()["remaining"]==0
+            print("REAL_KUBERNETES_RESTRICTED_GATEWAY_ADMISSION_GATE=PASS")
     finally:
         for p in forwards:
             p.terminate()
