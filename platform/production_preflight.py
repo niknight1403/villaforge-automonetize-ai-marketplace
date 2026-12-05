@@ -75,8 +75,9 @@ def main():
     for name in ("candidate","signature","public-key","amd64","arm64","expected-sha","expected-run","expected-attempt","output"):
         p.add_argument("--"+name,required=True)
     a=p.parse_args()
-    actual=subprocess.check_output(["git","rev-parse","HEAD"],text=True,timeout=10).strip()
-    if actual!=a.expected_sha or subprocess.check_output(["git","status","--porcelain","--untracked-files=all","--","platform"],text=True,timeout=10).strip():
+    root=Path(__file__).resolve().parent.parent
+    actual=subprocess.check_output(["git","rev-parse","HEAD"],cwd=root,text=True,timeout=10).strip()
+    if actual!=a.expected_sha or subprocess.check_output(["git","status","--porcelain","--untracked-files=all","--","platform"],cwd=root,text=True,timeout=10).strip():
         raise ValueError("Clean checked-out tested platform source required")
     for path in (Path(a.public_key),Path(a.signature)):
         if path.is_symlink() or not path.is_file() or path.stat().st_size>MAX_METADATA:
