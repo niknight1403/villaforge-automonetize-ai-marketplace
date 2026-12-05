@@ -61,6 +61,18 @@ for archive in control villa; do
   test "$(gzip -dc "$work/$archive.tar.gz" | sha256sum | awk '{print $1}')" = "$(cat "$evidence/$archive.image-archive.sha256")"
 done
 echo "REAL_AUDITED_ARCHIVE_ROUNDTRIP_GATE=$arch:PASS"
+python - "$work" "$evidence" "$arch" <<'PY'
+import sys
+from pathlib import Path
+from production_preflight import inspect_archive, TAGS
+from release_evidence import digest
+work,evidence,arch=Path(sys.argv[1]),Path(sys.argv[2]),sys.argv[3]
+for kind in TAGS:
+    path=work/(kind+".tar.gz")
+    info=inspect_archive(path,arch,kind,{"compressed_sha256":digest(path),"compressed_bytes":path.stat().st_size,"archive_sha256":(evidence/(kind+".image-archive.sha256")).read_text().strip()})
+    print(kind,arch,info["image_config_digest"])
+print("REAL_AUDITED_IMAGE_IDENTITY_GATE="+arch+":PASS")
+PY
 if [ "${AMS_RETAIN_ARCHIVES:-0}" = "1" ]; then
   mkdir -p "$evidence/archives"
   mv "$work/control.tar.gz" "$work/villa.tar.gz" "$evidence/archives/"
