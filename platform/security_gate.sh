@@ -73,6 +73,9 @@ for kind in TAGS:
     print(kind,arch,info["image_config_digest"])
 print("REAL_AUDITED_IMAGE_IDENTITY_GATE="+arch+":PASS")
 PY
+if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+  python registry_smoke.py "$work" "$evidence" "$arch"
+fi
 if [ "${AMS_RETAIN_ARCHIVES:-0}" = "1" ]; then
   mkdir -p "$evidence/archives"
   mv "$work/control.tar.gz" "$work/villa.tar.gz" "$evidence/archives/"
