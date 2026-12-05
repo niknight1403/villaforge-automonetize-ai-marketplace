@@ -139,10 +139,11 @@ def reconcile(order_id:UUID,authorization:str|None=Header(default=None)):
             raise HTTPException(404,"Checkout not recorded")
         return settle(conn,order_id,row["stripe_session"])
 
-def extra_units(account,used,limit,units):
+def extra_units(account,used,limit,units,*,gateway=False):
     extra=max(0,units-max(0,limit-used))
     if extra:
-        if os.getenv("PAYG_TEST_ENABLED")!="1" or os.getenv("BILLING_TEST_ENABLED")!="1" or not os.getenv("STRIPE_SECRET_KEY","").startswith(("sk_test_","rk_test_")) or account.get("credits_frozen") or account["credit_units"]<extra:
+        enabled=(os.getenv("GATEWAY_TEST_ENTITLEMENTS")=="1" and os.getenv("GATEWAY_TEST_PAYG")=="1") if gateway else (os.getenv("PAYG_TEST_ENABLED")=="1" and os.getenv("BILLING_TEST_ENABLED")=="1" and os.getenv("STRIPE_SECRET_KEY","").startswith(("sk_test_","rk_test_")))
+        if not enabled or account.get("credits_frozen") or account["credit_units"]<extra:
             raise HTTPException(402,"Monthly quota exhausted")
     return extra
 
