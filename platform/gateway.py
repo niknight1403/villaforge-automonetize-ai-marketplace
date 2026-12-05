@@ -57,20 +57,23 @@ def runtime(job_id):
         raise HTTPException(503,"Invalid runtime configuration")
     return url.rstrip("/")+"/generate",token
 
-def reserve(job_id,authorization):
+def reserve(job_id,authorization,*,connection=database,restricted=False):
     if not authorization or not authorization.startswith("Bearer ams_") or len(authorization)>200:
         raise HTTPException(401,"Unauthorized")
-    with database() as conn:
-        row=conn.execute("SELECT j.tenant FROM villa_api_keys k JOIN villa_jobs j ON j.id=k.job_id WHERE k.key_hash=%s AND k.job_id=%s AND k.revoked_at IS NULL AND j.state='verified' FOR SHARE OF k",(digest(authorization[7:]),job_id)).fetchone()
-        if not row:
+    with connection() as conn:
+        if restricted:
+            row=conn.execute("SELECT public.ams_gateway_key_tenant(%s,%s) AS tenant",(job_id,digest(authorization[7:]))).fetchone()
+        else:
+            row=conn.execute("SELECT j.tenant FROM villa_api_keys k JOIN villa_jobs j ON j.id=k.job_id WHERE k.key_hash=%s AND k.job_id=%s AND k.revoked_at IS NULL AND j.state='verified' FOR SHARE OF k",(digest(authorization[7:]),job_id)).fetchone()
+        if not row or not row["tenant"]:
             raise HTTPException(401,"Unauthorized")
         url,token=runtime(job_id)
         tenant=row["tenant"]
         conn.execute("INSERT INTO billing_accounts(tenant) VALUES (%s) ON CONFLICT DO NOTHING",(tenant,))
-        account=conn.execute("SELECT * FROM billing_accounts WHERE tenant=%s FOR UPDATE",(tenant,)).fetchone()
+        account=conn.execute("SELECT tenant,status,price_id,subscription_synced_at,current_period_end,credits_frozen,credit_units FROM billing_accounts WHERE tenant=%s FOR UPDATE",(tenant,)).fetchone()
         used=conn.execute("SELECT COALESCE(sum(units),0) AS total FROM billing_usage WHERE tenant=%s AND created_at>=date_trunc('month',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'",(tenant,)).fetchone()["total"]
         from payg import extra_units
-        extra=extra_units(account,used,allowance(account),1)
+        extra=extra_units(account,used,allowance(account,gateway=restricted),1,gateway=restricted)
         enforce_rate_limit(conn,tenant)
         epoch=admit(conn,job_id)
         if extra:
@@ -81,7 +84,10 @@ def reserve(job_id,authorization):
 
 @public_router.post("/gateway/villas/{job_id}/generate")
 def generate(job_id:uuid.UUID,body:Input,authorization:str|None=Header(default=None)):
-    tenant,rid,url,token=reserve(job_id,authorization)
+    return execute_generate(job_id,body,authorization)
+
+def execute_generate(job_id,body,authorization,*,connection=database,restricted=False):
+    tenant,rid,url,token=reserve(job_id,authorization,connection=connection,restricted=restricted)
     outcome="failed"
     try:
         with httpx.Client(timeout=100,follow_redirects=False,trust_env=False) as client:
@@ -99,7 +105,7 @@ def generate(job_id:uuid.UUID,body:Input,authorization:str|None=Header(default=N
     except (httpx.HTTPError,ValueError,TypeError,KeyError):
         raise HTTPException(502,"Villa inference failed") from None
     finally:
-        with database() as conn:
+        with connection() as conn:
             row=conn.execute("UPDATE billing_usage SET outcome=%s WHERE tenant=%s AND request_id=%s AND outcome='reserved' RETURNING circuit_epoch",(outcome,tenant,rid)).fetchone()
             if row and row["circuit_epoch"] is not None:
                 finish(conn,job_id,row["circuit_epoch"],outcome=="succeeded")
