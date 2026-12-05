@@ -178,7 +178,8 @@ def test_on_demand_staging_isolation(monkeypatch, tmp_path):
     tenant = "staging-" + uuid.uuid4().hex
     with TestClient(staging_app) as client:
         assert client.get("/live").json() == {"status": "ok"}
-        assert client.get("/health").json() == {"status": "ok"}
+        assert client.get("/health").status_code == 401
+        assert client.get("/health", headers=token).json() == {"status": "ok"}
         assert client.get("/openapi.json").status_code == 404
         assert client.post("/billing/checkout", headers=token).status_code == 404
         assert client.post("/schedules", headers=token).status_code == 404

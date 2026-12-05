@@ -183,7 +183,10 @@ the command with uvicorn staging:app --host 0.0.0.0 --port 8000.
 Only the blueprint planner is permitted. Do not configure Stripe or external
 LLM keys or enable the inference gateway. The staging API deliberately omits
 billing, scheduling, customer and public inference endpoints and OpenAPI.
-Use /live for process health and /health only for explicit database checks.
+Use /live for unauthenticated process health and authenticated /health only
+for explicit database checks. Configure the Render health check to /live;
+never periodically probe /health. This prevents unauthenticated callers
+from triggering database connections or waking the database compute.
 With an authenticated operator POST /villas, then POST /villas/{id}/advance
 once per stage until verified, then download /villas/{id}/artifact and
 independently clone the Git bundle. No periodic DB polling or keep-alive

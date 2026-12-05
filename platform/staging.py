@@ -31,11 +31,17 @@ async def lifespan(app):
 app = FastAPI(title="AutoMonetizeSuite isolated staging", docs_url=None,
               redoc_url=None, openapi_url=None, lifespan=lifespan)
 app.add_api_route("/live", live, methods=["GET"])
-app.add_api_route("/health", health, methods=["GET"])
+
 app.add_api_route("/villas", create, methods=["POST"], status_code=202)
 app.add_api_route("/villas/{job_id}", status, methods=["GET"])
 app.add_api_route("/villas/{job_id}/events", events, methods=["GET"])
 app.add_api_route("/villas/{job_id}/artifact", artifact, methods=["GET"])
+
+
+@app.get("/health")
+def authenticated_health(authorization: str | None = Header(default=None)):
+    authorize(authorization)
+    return health()
 
 
 @app.post("/villas/{job_id}/advance")
