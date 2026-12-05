@@ -141,3 +141,9 @@ CREATE TABLE IF NOT EXISTS villa_circuit_breakers (
  updated_at timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE billing_usage ADD COLUMN IF NOT EXISTS circuit_epoch bigint;
+
+-- Retain adverse charge notifications even when the checkout has not settled.
+CREATE TABLE IF NOT EXISTS billing_charge_risks (
+ stripe_charge text PRIMARY KEY,
+ first_seen_at timestamptz NOT NULL DEFAULT now()
+);
