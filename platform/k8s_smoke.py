@@ -3,6 +3,8 @@ import json
 import secrets
 import subprocess
 import time
+import uuid
+from pathlib import Path
 import httpx
 from provision_villa import provision
 from release_villa import _rollout
@@ -183,6 +185,39 @@ def main():
             else:
                 raise RuntimeError("Post-recovery worker failed to verify new job")
             print("KUBERNETES_CONTROLLER_SELF_HEAL_GATE=PASS")
+            # Exercise the actual control-plane Helm upgrade and migration hook.
+            # No production database or external payment provider is used.
+            before=client.get(control+"/villas/"+job,headers=headers)
+            before.raise_for_status()
+            original=before.json()
+            bundle=client.get(control+"/villas/"+job+"/artifact",headers=headers)
+            bundle.raise_for_status()
+            usage={"tenant":"ci-upgrade","request_id":str(uuid.uuid4()),"units":7}
+            debit=client.post(control+"/billing/usage",headers=headers,json=usage)
+            debit.raise_for_status()
+            assert debit.json()["remaining"]==93
+            for proc in list(forwards):
+                proc.terminate()
+                proc.wait(timeout=10)
+                forwards.remove(proc)
+            cmd(*helm,"upgrade","suite","helm/automonetize","--atomic","--timeout","4m",
+                "--set-string","architecture=amd64","--set","apiReplicas=1")
+            for role in ("api","worker","scheduler"):
+                kube("rollout","status","deployment/suite-"+role,"--timeout=120s")
+                deployment=json.loads(kube("get","deployment/suite-"+role,"-o","json",
+                                           capture_output=True,text=True).stdout)
+                assert deployment["spec"]["template"]["spec"]["nodeSelector"]["kubernetes.io/arch"]=="amd64"
+            p=forward("suite-api",18082)
+            forwards.append(p)
+            wait_http(client,control,p)
+            assert client.get(control+"/openapi.json").json()["info"]["version"]==Path("VERSION").read_text().strip()
+            assert client.get(control+"/villas/"+job,headers=headers).json()==original
+            assert client.get(control+"/villas/"+job+"/artifact",headers=headers).content==bundle.content
+            duplicate=client.post(control+"/billing/usage",headers=headers,json=usage)
+            duplicate.raise_for_status()
+            assert duplicate.json()["duplicate"] is True
+            assert client.get(control+"/billing/accounts/ci-upgrade",headers=headers).json()["used"]==7
+            print("REAL_CONTROL_PLANE_HELM_UPGRADE_PERSISTENCE_GATE=PASS")
     finally:
         for p in forwards:
             p.terminate()
