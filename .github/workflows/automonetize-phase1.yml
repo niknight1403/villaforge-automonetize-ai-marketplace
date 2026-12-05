@@ -42,7 +42,7 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python -m compileall -q core.py blueprint.py worker.py scheduler.py swarm.py growth.py release_villa.py provision_villa.py
       - run: python release_version.py --check
-      - run: pytest -q test_pipeline.py test_release_villa.py test_billing.py test_identity.py test_resilience.py test_heartbeat.py test_release_evidence.py test_production_preflight.py test_release_version.py test_protected_release.py test_stripe_acceptance.py
+      - run: pytest -q test_pipeline.py test_release_villa.py test_billing.py test_identity.py test_resilience.py test_heartbeat.py test_release_evidence.py test_production_preflight.py test_release_version.py test_protected_release.py test_stripe_acceptance.py test_protected_control.py
       - run: docker build -t automonetize-phase1 .
       - run: test "$(docker run --rm automonetize-phase1 id -u)" = 10001
       - run: python smoke_deployment.py
