@@ -10,6 +10,7 @@ from pathlib import Path
 
 import httpx
 from core import initialize, db
+from gateway_test_support import create_gateway_login, drop_gateway_login
 
 def run(*args, **kwargs):
     return subprocess.run(args, check=True, timeout=180, **kwargs)
@@ -51,6 +52,7 @@ def main():
                             "--host", "127.0.0.1", "--port", "18081"], env=env)
     worker = subprocess.Popen([sys.executable, "worker.py"], env=worker_env)
     gateway = None
+    gateway_login = None
     try:
         with httpx.Client(timeout=5, trust_env=False) as client, tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -116,8 +118,11 @@ def main():
             print("REAL_HTTP_DOCKER_GATE=PASS")
             if live:
                 tenant="ci-"+uid
-                gateway_env=dict(env,GATEWAY_ENABLED="1",GATEWAY_VILLA_ID=job,
+                gateway_login,gateway_url=create_gateway_login()
+                gateway_env=dict(env,GATEWAY_DATABASE_URL=gateway_url,GATEWAY_ENABLED="1",GATEWAY_VILLA_ID=job,
                     GATEWAY_VILLA_URL=villa,GATEWAY_VILLA_TOKEN=villa_token,GATEWAY_ALLOW_LOOPBACK="1",GATEWAY_REQUESTS_PER_MINUTE="1")
+                for secret_name in ("CONTROL_TOKEN","DATABASE_URL","STRIPE_SECRET_KEY","STRIPE_WEBHOOK_SECRET"):
+                    gateway_env.pop(secret_name,None)
                 gateway=subprocess.Popen([sys.executable,"-m","uvicorn","public_gateway:app",
                     "--host","127.0.0.1","--port","18084"],env=gateway_env)
                 gbase="http://127.0.0.1:18084"
@@ -177,6 +182,7 @@ def main():
                 assert client.delete(base+"/villas/"+job+"/api-keys/"+key["id"],headers=headers).status_code==204
                 assert client.post(path,headers=auth,json={"text":"hello"}).status_code==401
                 print("REAL_GATEWAY_METERING_PAYWALL_GATE=PASS")
+                print("REAL_RESTRICTED_GATEWAY_INFERENCE_GATE=PASS")
     finally:
         subprocess.run(["docker", "rm", "-f", container], capture_output=True, timeout=15)
         subprocess.run(["docker", "image", "rm", image], capture_output=True, timeout=15)
@@ -189,6 +195,8 @@ def main():
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
+        if gateway_login:
+            drop_gateway_login(gateway_login)
 
 if __name__ == "__main__":
     main()
