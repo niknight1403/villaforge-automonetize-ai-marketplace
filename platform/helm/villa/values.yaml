@@ -1,5 +1,6 @@
 image: ""
 imagePullPolicy: IfNotPresent
+architecture: ""
 existingSecret: ""
 replicas: 1
 enableLLM: false
