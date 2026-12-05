@@ -18,6 +18,7 @@ spec:
         app.kubernetes.io/component: {{ $role }}
     spec:
       automountServiceAccountToken: false
+      {{- include "automonetize.architecture" $root | nindent 6 }}
       securityContext:
         {{- include "automonetize.podSecurity" $root | nindent 8 }}
       containers:
