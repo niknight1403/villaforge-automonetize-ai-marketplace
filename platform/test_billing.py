@@ -269,3 +269,74 @@ def test_public_gateway_tenant_scope_and_atomic_rate_limit(monkeypatch):
             assert conn.execute("SELECT count(*) AS n FROM billing_usage WHERE tenant=%s",(tenant,)).fetchone()["n"]==2
         assert admin.delete(f"/villas/{first}/api-keys/{keys[0]['id']}",headers=headers).status_code==204
         assert public.post(f"/gateway/villas/{first}/generate",headers={"Authorization":"Bearer "+keys[0]["api_key"]},json={"text":"hi"}).status_code==401
+
+
+def test_early_adverse_payment_event_blocks_credit(monkeypatch):
+    from core import db
+    from payg import finalize_credit, lock_charge
+    import os
+    initialize()
+    monkeypatch.setenv("CONTROL_TOKEN",secrets.token_hex(32))
+    monkeypatch.setenv("BILLING_TEST_ENABLED","1")
+    monkeypatch.setenv("PAYG_TEST_ENABLED","1")
+    monkeypatch.setenv("STRIPE_SECRET_KEY","sk_test_local_fixture")
+    secret="whsec_"+secrets.token_hex(32)
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET",secret)
+    tenant="risk-"+uuid.uuid4().hex
+    charge="ch_"+uuid.uuid4().hex
+    order_id=uuid.uuid4()
+    with db() as conn:
+        conn.execute("INSERT INTO billing_accounts(tenant,credit_units) VALUES (%s,3)",(tenant,))
+        conn.execute("INSERT INTO billing_credit_orders(id,tenant,price_id,amount_cents,units) VALUES (%s,%s,'price_fixture',100,10)",(order_id,tenant))
+    # Locally signed event fixture exercises real HTTP, dedup and PostgreSQL.
+    # This is not an event sent by Stripe or an actual payment.
+    event={"id":"evt_"+uuid.uuid4().hex,"livemode":False,"type":"charge.refunded","data":{"object":{"id":charge}}}
+    raw=json.dumps(event).encode()
+    timestamp=int(time.time())
+    signature=hmac.new(secret.encode(),str(timestamp).encode()+b"."+raw,hashlib.sha256).hexdigest()
+    headers={"Stripe-Signature":f"t={timestamp},v1={signature}"}
+    with TestClient(app) as client:
+        assert client.post("/billing/webhook",content=raw,headers=headers).json()=={"received":True}
+        assert client.post("/billing/webhook",content=raw,headers=headers).json()=={"received":True,"duplicate":True}
+    with db() as conn:
+        assert conn.execute("SELECT 1 FROM billing_charge_risks WHERE stripe_charge=%s",(charge,)).fetchone()
+        conn.execute("SELECT tenant FROM billing_accounts WHERE tenant=%s FOR UPDATE",(tenant,))
+        order=conn.execute("SELECT * FROM billing_credit_orders WHERE id=%s FOR UPDATE",(order_id,)).fetchone()
+        lock_charge(conn,charge)
+        assert finalize_credit(conn,order,charge)=={"credited":False,"status":"review"}
+    with db() as conn:
+        account=conn.execute("SELECT credit_units,credits_frozen FROM billing_accounts WHERE tenant=%s",(tenant,)).fetchone()
+        assert account=={"credit_units":3,"credits_frozen":True}
+        assert conn.execute("SELECT state,stripe_charge FROM billing_credit_orders WHERE id=%s",(order_id,)).fetchone()=={"state":"review","stripe_charge":charge}
+    with TestClient(app) as client:
+        auth={"Authorization":"Bearer "+os.environ["CONTROL_TOKEN"]}
+        assert client.post("/billing/usage",headers=auth,json={"tenant":tenant,"units":101,"request_id":str(uuid.uuid4())}).status_code==402
+
+
+def test_credit_finalize_and_concurrent_adverse_event():
+    from core import db
+    from payg import finalize_credit, flag_charge, lock_charge
+    initialize()
+    tenant="risk-race-"+uuid.uuid4().hex
+    charge="ch_"+uuid.uuid4().hex
+    order_id=uuid.uuid4()
+    with db() as conn:
+        conn.execute("INSERT INTO billing_accounts(tenant) VALUES (%s)",(tenant,))
+        conn.execute("INSERT INTO billing_credit_orders(id,tenant,price_id,amount_cents,units) VALUES (%s,%s,'price_fixture',100,10)",(order_id,tenant))
+    # Local settlement fixture, with actual PostgreSQL row/advisory locks.
+    # No external Stripe payment is claimed.
+    with db() as conn:
+        conn.execute("SELECT tenant FROM billing_accounts WHERE tenant=%s FOR UPDATE",(tenant,))
+        order=conn.execute("SELECT * FROM billing_credit_orders WHERE id=%s FOR UPDATE",(order_id,)).fetchone()
+        lock_charge(conn,charge)
+        assert finalize_credit(conn,order,charge)=={"credited":True,"units":10}
+    def adverse(_):
+        with db() as conn:
+            flag_charge(conn,charge)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(adverse,range(4)))
+    with db() as conn:
+        account=conn.execute("SELECT credit_units,credits_frozen FROM billing_accounts WHERE tenant=%s",(tenant,)).fetchone()
+        assert account=={"credit_units":10,"credits_frozen":True}
+        assert conn.execute("SELECT state FROM billing_credit_orders WHERE id=%s",(order_id,)).fetchone()["state"]=="review"
+        assert conn.execute("SELECT count(*) AS n FROM billing_charge_risks WHERE stripe_charge=%s",(charge,)).fetchone()["n"]==1
