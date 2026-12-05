@@ -6,6 +6,7 @@ import json
 import re
 import subprocess
 from pathlib import Path
+from release_version import candidate_version
 
 REQUIRED={"integration","kubernetes","monitoring-browser","database-recovery","security-audit","security-arm64"}
 FILES={"control.cdx.json","villa.cdx.json","control.image-archive.sha256","villa.image-archive.sha256","architecture.txt"}
@@ -24,7 +25,8 @@ def validate(evidence,results,sha,head,run_id,run_attempt,event,arm_evidence,req
     if event=="push" and sha!=head:
         raise ValueError("Push head mismatch")
     images={"amd64":validate_arch(evidence,"amd64",require_archives),"arm64":validate_arch(arm_evidence,"arm64",require_archives)}
-    return {"schema":2,"kind":"ci-release-candidate-evidence","tested_sha":sha,"source_head":head,
+    return {"schema":3,"kind":"ci-release-candidate-evidence","tested_sha":sha,"source_head":head,
+            "version":candidate_version(sha,run_id,run_attempt,event),
             "event":event,"run_id":run_id,"run_attempt":run_attempt,"jobs":results,"images":images,
             "production_approved":False,"signed":False,"archives_verified":require_archives,
             "external_stripe_verified":False,"production_cluster_verified":False}
