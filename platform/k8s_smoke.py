@@ -6,6 +6,9 @@ import time
 import uuid
 from pathlib import Path
 import httpx
+import jwt
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives import serialization
 from provision_villa import provision
 from release_villa import _rollout
 from protected_control import upgrade as control_upgrade
@@ -238,6 +241,47 @@ def main():
             else:
                 raise RuntimeError("Unexpected successful control rollout with wrong token")
             print("REAL_PROTECTED_CONTROL_UPGRADE_ROLLBACK_GATE=PASS")
+            # Real customer pod with a separate non-owner PostgreSQL login.
+            reader_password=secrets.token_hex(32)
+            sql=Path("customer_reader.sql").read_text()+"\nCREATE ROLE ams_ci_customer LOGIN PASSWORD '"+reader_password+"';\nGRANT ams_customer_reader TO ams_ci_customer;\n"
+            kube("exec","-i","deployment/postgres","--","psql","-U","villas","-d","villas","-v","ON_ERROR_STOP=1",
+                 input=sql,text=True,stdout=subprocess.DEVNULL)
+            private=rsa.generate_private_key(public_exponent=65537,key_size=2048)
+            pem=private.public_key().public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+            apply({"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"customer-issuer-key"},"data":{"public.pem":pem}})
+            apply({"apiVersion":"v1","kind":"Secret","metadata":{"name":"customer-reader-runtime"},
+                   "stringData":{"CUSTOMER_DATABASE_URL":"postgresql://ams_ci_customer:"+reader_password+"@postgres:5432/villas"}})
+            issuer="https://issuer.example.test"
+            audience="ams-ci"
+            cmd(*helm,"upgrade","suite","helm/automonetize","--reuse-values","--atomic","--timeout","4m",
+                "--set","customer.enabled=true","--set-string","customer.existingSecret=customer-reader-runtime",
+                "--set-string","customer.publicKeyConfigMap=customer-issuer-key",
+                "--set-string","customer.issuer="+issuer,"--set-string","customer.audience="+audience)
+            kube("rollout","status","deployment/suite-customer","--timeout=120s")
+            p=forward("suite-api",18082)
+            forwards.append(p)
+            wait_http(client,control,p)
+            cp=forward("suite-customer",18084)
+            forwards.append(cp)
+            customer="http://127.0.0.1:18084"
+            wait_http(client,customer,cp)
+            for tenant,subject in (("ci","subject-a"),("ci-upgrade","subject-b")):
+                r=client.post(control+"/identities",headers=headers,json={"tenant":tenant,"subject":subject})
+                assert r.status_code==201
+            def customer_auth(subject):
+                now=int(time.time())
+                return {"Authorization":"Bearer "+jwt.encode({"iss":issuer,"aud":audience,"sub":subject,
+                    "iat":now,"exp":now+300,"token_use":"access","tenant":"other"},private,algorithm="RS256")}
+            assert client.get(customer+"/customer/me").status_code==401
+            assert client.get(customer+"/customer/me",headers=customer_auth("subject-a")).json()["account"]["tenant"]=="ci"
+            assert client.get(customer+"/customer/me",headers=customer_auth("subject-b")).json()["account"]["tenant"]=="ci-upgrade"
+            assert job in {v["id"] for v in client.get(customer+"/customer/villas",headers=customer_auth("subject-a")).json()}
+            assert client.get(customer+"/customer/villas",headers=customer_auth("subject-b")).json()==[]
+            assert client.get(customer+"/control/snapshot",headers=headers).status_code==404
+            assert client.get(customer+"/openapi.json").status_code==404
+            assert client.post(control+"/identities/revoke",headers=headers,json={"tenant":"ci","subject":"subject-a"}).status_code==204
+            assert client.get(customer+"/customer/me",headers=customer_auth("subject-a")).status_code==403
+            print("REAL_KUBERNETES_CUSTOMER_ISOLATION_GATE=PASS")
     finally:
         for p in forwards:
             p.terminate()
