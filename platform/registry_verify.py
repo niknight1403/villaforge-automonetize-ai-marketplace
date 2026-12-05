@@ -135,7 +135,7 @@ def main():
                 if set(ref)!={"repository","digest"}:
                     raise ValueError("Invalid reference")
                 images[arch][kind]=verify_image(client,origin,ref["repository"],ref["digest"],plan["images"][arch][kind],arch)
-    result={"schema":1,"kind":"verified-registry-inventory","tested_sha":a.expected_sha,"run_id":a.expected_run,"run_attempt":a.expected_attempt,"registry":origin,"images":images,"registry_digest_verified":True,"production_approved":False,"external_stripe_verified":False,"production_cluster_verified":False}
+    result={"schema":1,"kind":"verified-registry-inventory","tested_sha":a.expected_sha,"run_id":a.expected_run,"run_attempt":a.expected_attempt,"registry":origin,"version":plan["version"],"images":images,"registry_digest_verified":True,"production_approved":False,"external_stripe_verified":False,"production_cluster_verified":False}
     with Path(a.output).open("x") as f:
         json.dump(result,f,indent=2,sort_keys=True)
         f.write("\n")
