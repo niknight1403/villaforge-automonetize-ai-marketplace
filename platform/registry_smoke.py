@@ -70,7 +70,7 @@ def main(work,evidence,arch):
                     docker("image","rm",remote)
         print("REAL_LOCAL_REGISTRY_IMAGE_VERIFICATION_GATE="+arch+":PASS")
     finally:
-        docker("rm","-f",name)
+        docker("rm","-f","-v",name)
 
 if __name__=="__main__":
     main(*sys.argv[1:])
