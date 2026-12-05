@@ -13,7 +13,8 @@ from pydantic import BaseModel, Field
 from psycopg.types.json import Jsonb
 from growth import PricingObservation, recommend
 
-app = FastAPI(title="AutoMonetizeSuite control API", version="0.2.0")
+PLATFORM_VERSION = Path(__file__).with_name("VERSION").read_text().strip()
+app = FastAPI(title="AutoMonetizeSuite control API", version=PLATFORM_VERSION)
 from billing import router as billing_router
 app.include_router(billing_router)
 from gateway import router as gateway_router, public_router
@@ -42,6 +43,10 @@ def db():
 
 def initialize():
     with db() as conn:
+        # Serialize schema changes across independently started migration jobs.
+        conn.execute("SET LOCAL lock_timeout = '10s'")
+        conn.execute("SET LOCAL statement_timeout = '90s'")
+        conn.execute("SELECT pg_advisory_xact_lock(427681901)")
         conn.execute(Path(__file__).with_name("schema.sql").read_text())
 
 
