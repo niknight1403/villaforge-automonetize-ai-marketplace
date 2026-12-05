@@ -172,3 +172,23 @@ Install gateway_role.sql explicitly as the schema owner after schema.sql (and cu
 
 ## Isolated Kubernetes gateway (free tier)
 The optional gateway Helm service is disabled by default. Apply gateway_role.sql with the trusted schema owner, provision a dedicated restricted login, and create an existing Secret containing GATEWAY_DATABASE_URL, GATEWAY_VILLA_ID, GATEWAY_VILLA_URL and GATEWAY_VILLA_TOKEN. Use gateway.enabled=true and gateway.existingSecret; the chart refuses reuse of the control or customer Secret. The pod runs nonroot with a read-only root filesystem, bounded resources, no service-account token, and a private ClusterIP service. Test subscription and prepaid entitlements are deliberately disabled in this chart. Only use an approved, private HTTPS Villa endpoint with a trusted certificate. Do not expose the control API. The Kubernetes smoke test installs the actual restricted login and gateway service and verifies auth rejection, an exhausted free quota, private endpoint absence and key revocation. This specific kind drill uses no outbound model call: its generated Villa lacks TLS and a configured model, and the quota rejection precedes transport. The separate local-model smoke exercises real inference with the restricted gateway. The protected core-only deployment tool refuses releases with customer or gateway enabled until their specific rollback acceptance is integrated. No external ingress, TLS termination, live billing, or production activation is provided by this increment.
+
+
+### Isolated, on-demand Render Free staging (not production)
+
+Use a dedicated migrated PostgreSQL database, an independently generated strong
+CONTROL_TOKEN (at least 32 characters) and AMS_RENDER_STAGING=1. Build the
+existing platform/Dockerfile with platform as the Docker context and override
+the command with uvicorn staging:app --host 0.0.0.0 --port 8000.
+Only the blueprint planner is permitted. Do not configure Stripe or external
+LLM keys or enable the inference gateway. The staging API deliberately omits
+billing, scheduling, customer and public inference endpoints and OpenAPI.
+Use /live for process health and /health only for explicit database checks.
+With an authenticated operator POST /villas, then POST /villas/{id}/advance
+once per stage until verified, then download /villas/{id}/artifact and
+independently clone the Git bundle. No periodic DB polling or keep-alive
+traffic; the service may sleep and restart. Jobs and bundles persist in the
+database. No claim of production readiness or real model inference follows
+from this deterministic blueprint staging test. Check workspace usage and
+spend limits before enabling a Free instance; the Free compute plan does
+not by itself rule out bandwidth/build overages.

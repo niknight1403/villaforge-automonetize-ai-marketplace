@@ -56,12 +56,17 @@ def verify_and_package(source):
         return sha, (path / "villa.bundle").read_bytes()
 
 
-def step():
+def step(job_id=None):
+    """Advance at most one eligible job; optionally restrict to an exact UUID."""
     with db() as conn:
-        job = conn.execute(
-            "SELECT * FROM villa_jobs WHERE state IN ('queued','planned','built') AND available_at<=now() "
-            "ORDER BY updated_at,id FOR UPDATE SKIP LOCKED LIMIT 1"
-        ).fetchone()
+        query = ("SELECT * FROM villa_jobs WHERE state IN ('queued','planned','built') "
+                 "AND available_at<=now() ")
+        params = ()
+        if job_id is not None:
+            query += "AND id=%s "
+            params = (job_id,)
+        job = conn.execute(query + "ORDER BY updated_at,id FOR UPDATE SKIP LOCKED LIMIT 1",
+                           params).fetchone()
         if not job:
             return False
         state = job["state"]

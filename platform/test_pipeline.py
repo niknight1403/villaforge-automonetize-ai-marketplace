@@ -153,3 +153,57 @@ def test_repeatable_concurrent_migration_preserves_data():
     with TestClient(app) as client:
         assert client.get("/openapi.json").json()["info"]["version"]==base_version()
         assert client.get("/health").json()=={"status":"ok"}
+
+
+def test_on_demand_staging_isolation(monkeypatch, tmp_path):
+    import pytest
+    from staging import app as staging_app
+    initialize()
+    monkeypatch.setenv("CONTROL_TOKEN", secrets.token_hex(32))
+    monkeypatch.setenv("SWARM_PLANNER_MODE", "blueprint")
+    for key in ("STRIPE_SECRET_KEY", "APPROVED_LLM_KEY", "BILLING_TEST_ENABLED",
+                "GATEWAY_ENABLED", "GATEWAY_TEST_ENTITLEMENTS", "GATEWAY_TEST_PAYG",
+                "AMS_RENDER_STAGING"):
+        monkeypatch.delenv(key, raising=False)
+    with pytest.raises(RuntimeError, match="opt-in"):
+        with TestClient(staging_app):
+            pass
+    monkeypatch.setenv("AMS_RENDER_STAGING", "1")
+    monkeypatch.setenv("SWARM_PLANNER_MODE", "live")
+    with pytest.raises(RuntimeError, match="blueprint"):
+        with TestClient(staging_app):
+            pass
+    monkeypatch.setenv("SWARM_PLANNER_MODE", "blueprint")
+    token = {"Authorization": "Bearer " + os.environ["CONTROL_TOKEN"]}
+    tenant = "staging-" + uuid.uuid4().hex
+    with TestClient(staging_app) as client:
+        assert client.get("/live").json() == {"status": "ok"}
+        assert client.get("/health").json() == {"status": "ok"}
+        assert client.get("/openapi.json").status_code == 404
+        assert client.post("/billing/checkout", headers=token).status_code == 404
+        assert client.post("/schedules", headers=token).status_code == 404
+        def submit(name):
+            body = {"tenant": tenant, "name": name, "objective": "Summarize text"}
+            assert client.post("/villas", json=body).status_code == 401
+            response = client.post("/villas", json=body, headers=token)
+            assert response.status_code == 202
+            return response.json()["id"]
+        a, b = submit("a"), submit("b")
+        assert client.post(f"/villas/{b}/advance").status_code == 401
+        assert client.post(f"/villas/{uuid.uuid4()}/advance", headers=token).status_code == 404
+        for expected in ("planned", "built", "verified"):
+            response = client.post(f"/villas/{b}/advance", headers=token)
+            assert response.status_code == 200
+            assert response.json() == {"job_id": b, "advanced": True, "state": expected}
+            assert client.get(f"/villas/{a}", headers=token).json()["state"] == "queued"
+        assert client.post(f"/villas/{b}/advance", headers=token).json()["advanced"] is False
+        assert client.get(f"/villas/{b}/artifact").status_code == 401
+        bundle = tmp_path / "staging.bundle"
+        result = client.get(f"/villas/{b}/artifact", headers=token)
+        assert result.status_code == 200
+        bundle.write_bytes(result.content)
+        subprocess.run(["git", "clone", str(bundle), str(tmp_path / "staging-clone")], check=True)
+        for expected in ("planned", "built", "verified"):
+            assert client.post(f"/villas/{a}/advance", headers=token).json()["state"] == expected
+        assert [x["state"] for x in client.get(f"/villas/{b}/events", headers=token).json()] == [
+            "queued", "planned", "built", "verified"]
