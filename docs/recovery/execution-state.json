@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "observed_at_utc": "2026-12-06",
+  "source_commit": "0a9668209cbd07ca61dddb4fe687f07134dc499c",
+  "record_commit": null,
+  "record_commit_note": "Use git log for the commit containing this file; a commit cannot contain its own hash.",
+  "branch": "v0/recovery-inventory",
+  "overall_status": "blocked_not_production_ready",
+  "execution_mode": "sequential; no real subagents were available",
+  "next_action": "Confirm access to the existing isolated Neon staging database and Render workspace and verify their identity and cost limits before any mutation or live acceptance test.",
+  "phases": [
+    {"id": 0, "name": "Recovery and inventory", "status": "partial", "acceptance": "Complete inventory, current evidence and unambiguous resumption point", "evidence": ["evidence-manifest.json", "repository-inventory.json"], "blockers": ["Live infrastructure, costs and complete security posture not independently verified"], "next_action": "Verify authorized live infrastructure and refresh inventory"},
+    {"id": 1, "name": "Free infrastructure and live staging", "status": "blocked", "acceptance": "Authenticated live staging and independently verified end-to-end job", "evidence": [], "blockers": ["Existing Neon database URL and Render access not available in this workspace", "Plan, usage and spend limits unverified"], "next_action": "Confirm isolated staging targets and free limits; run bounded live acceptance"},
+    {"id": 2, "name": "Multi-agent engine", "status": "not_verified", "acceptance": "Persistent multi-stage workflow including failure and recovery", "evidence": ["Prior CI integration run"], "blockers": ["Requested agent roles and full recovery behavior not established"], "next_action": "Inventory implemented workflow against acceptance criteria"},
+    {"id": 3, "name": "Free route hunter", "status": "not_verified", "acceptance": "Real free model response, fallback and failure handling", "evidence": ["Prior CI local model test"], "blockers": ["Current provider prices, credentials and fallback not verified"], "next_action": "Verify provider terms and approved routes before live requests"},
+    {"id": 4, "name": "Product factory", "status": "not_verified", "acceptance": "Three distinct real products tested and delivered as artifacts", "evidence": [], "blockers": ["Current staging supports trusted deterministic blueprint only"], "next_action": "Assess safe isolation and product generation capabilities"},
+    {"id": 5, "name": "Revenue and billing", "status": "blocked", "acceptance": "Stripe test-mode end-to-end checkout through cancellation and failures", "evidence": ["Local validation fixtures only"], "blockers": ["External Stripe sandbox and real webhook acceptance unverified"], "next_action": "Use an authorized isolated Stripe sandbox; no live keys or payments"},
+    {"id": 6, "name": "Growth", "status": "not_verified", "acceptance": "Traceable workflows using real sources", "evidence": [], "blockers": ["Live data sources and full workflows not verified"], "next_action": "Inventory existing growth functionality and data provenance"},
+    {"id": 7, "name": "Marketplace", "status": "not_verified", "acceptance": "Verified end-to-end product lifecycle", "evidence": [], "blockers": ["Catalog, entitlements and release lifecycle not verified"], "next_action": "Inventory marketplace implementation"},
+    {"id": 8, "name": "Web control center", "status": "not_verified", "acceptance": "Accessible responsive UI backed by real APIs", "evidence": ["Prior CI monitoring-browser job"], "blockers": ["Requested complete control center not verified"], "next_action": "Map existing dashboard to actual API capabilities"},
+    {"id": 9, "name": "Android", "status": "blocked", "acceptance": "Signed APK built, installed and tested with backend", "evidence": [], "blockers": ["Authorized signing configuration and Android build/test environment not verified"], "next_action": "Inventory mobile code and available Android tooling"},
+    {"id": 10, "name": "Security and governance", "status": "not_verified", "acceptance": "No open critical or high exploitable findings in intended scope", "evidence": ["Prior CI security jobs"], "blockers": ["No comprehensive current threat model or production assessment"], "next_action": "Review trust boundaries and verify security findings"},
+    {"id": 11, "name": "Monitoring and recovery", "status": "not_verified", "acceptance": "Real outage, restart, restore and rollback drills", "evidence": ["Prior CI database-recovery and monitoring-browser jobs"], "blockers": ["Production targets and recovery not verified"], "next_action": "Verify capabilities and perform authorized isolated drills"},
+    {"id": 12, "name": "Performance and scalability", "status": "not_verified", "acceptance": "Controlled load and failure testing against authorized test targets", "evidence": ["Prior CI database-recovery job includes load smoke"], "blockers": ["Authorized target, capacity and cost limits not verified"], "next_action": "Establish explicit load-test bounds and baseline"}
+  ]
+}

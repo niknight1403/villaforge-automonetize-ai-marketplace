@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "observed_at_utc": "2026-12-06",
+  "source_commit": "0a9668209cbd07ca61dddb4fe687f07134dc499c",
+  "main_remote_head": "0a9668209cbd07ca61dddb4fe687f07134dc499c",
+  "remote_feature_branches": {
+    "feature/automonetize-phase2-billing": "434bc4d72d6de670deeea6d8e2ffa60e485125cd",
+    "feature/automonetize-render-staging": "3c908e1bafa07cc409a3588612140bd3b6bfbedd",
+    "feature/automonetize-suite-phase1": "3e85a90f92ad7d9723492a6a71f81fdab6eeaa3b",
+    "feature/automonetize-swarm-scheduler": "567b7cb3b288640a151711bf6fb3c5d47a077297"
+  },
+  "open_pull_requests": [],
+  "merge_conflicts": "No conflicts in the checked-out working tree; compatibility with remote branches was not tested.",
+  "versions": {"platform": "0.1.0", "legacy_node_package": "1.0.0"},
+  "components": {
+    "platform": "Python/FastAPI in platform/, PostgreSQL queue, restricted staging, worker, scheduler, billing, identity and gateway modules",
+    "legacy": "Node/Express application under src/; root package is separate from platform",
+    "frontend": "platform/dashboard.html, dashboard.js and dashboard.css; legacy src/frontend/App.js",
+    "schema": "platform/schema.sql, customer_reader.sql and gateway_role.sql; live schema not inspected",
+    "deployment": "platform Dockerfile, Compose files, Helm charts; root Dockerfile and Terraform",
+    "observability": "platform/monitoring plus observability.py and telemetry.py; live operation unverified",
+    "ci": [".github/workflows/automonetize-phase1.yml", ".github/workflows/ci.yml", ".github/workflows/ci-cd.yml"],
+    "tests": "platform/test_*.py and root tests/"
+  },
+  "workspace": {"docker_cli": true, "docker_daemon": false, "postgres_client": false, "helm": false, "kubectl": false, "untracked_preserved": ["pnpm-lock.yaml"]},
+  "integrations": {"neon": "connected; database URL absent at last check and target identity unverified", "render": "No Render MCP tool found; workspace, staging URL and account usage not verified", "stripe": "External sandbox not verified", "vercel_ai_gateway": "Connected; costs and suitability for zero-cost routing not verified"},
+  "limitations": "Inventory based on repository paths, selected files and GitHub state, not a complete code or security audit. Feature branches were listed but not merged or exhaustively compared."
+}
