@@ -1,16 +1,45 @@
 {
   "schema_version": 1,
-  "observed_at_utc": "2026-12-06",
+  "observed_at_utc": "2026-12-08",
   "policy": "No new paid services, paid model routes or financial commitments without explicit approval. Do not assume free plans imply zero overage charges.",
   "confirmed_new_paid_resources_or_transactions": [],
   "recorded_costs": [],
   "account_spend_status": "unknown; absence of a recorded cost is not evidence of zero spend",
   "providers": [
-    {"name": "Render", "plan": "unknown", "usage": "unknown", "spend_limit": "unknown", "eligible_for_live_use": false},
-    {"name": "Neon", "plan": "unknown", "usage": "unknown", "spend_limit": "unknown", "eligible_for_live_use": false},
-    {"name": "GitHub Actions", "plan": "unknown", "usage": "unknown", "spend_limit": "unknown", "eligible_for_additional_cost_incuring_use": false},
-    {"name": "Vercel AI Gateway", "plan": "unknown", "usage": "unknown", "spend_limit": "unknown", "eligible_for_model_requests": false},
-    {"name": "Stripe", "mode": "external sandbox not verified", "live_transactions_authorized": false}
+    {
+      "name": "Render",
+      "plan": "Not independently verified for target service; service not created",
+      "usage": "Remaining shared free hours unknown",
+      "spend_limit": "unknown",
+      "eligible_for_live_use": false
+    },
+    {
+      "name": "Neon",
+      "plan": "free_v3",
+      "usage": "418 compute seconds reported",
+      "spend_limit": "unknown",
+      "eligible_for_live_use": false,
+      "note": "Read-only SQL verified; application credential configuration pending"
+    },
+    {
+      "name": "GitHub Actions",
+      "plan": "Public repository, standard Ubuntu runners",
+      "usage": "Artifact storage and account spend not verified",
+      "spend_limit": "unknown",
+      "eligible_for_additional_cost_incuring_use": false
+    },
+    {
+      "name": "Vercel AI Gateway",
+      "plan": "unknown",
+      "usage": "unknown",
+      "spend_limit": "unknown",
+      "eligible_for_model_requests": false
+    },
+    {
+      "name": "Stripe",
+      "mode": "external sandbox not verified",
+      "live_transactions_authorized": false
+    }
   ],
-  "next_action": "Verify target account plan, current usage, hard limits and model pricing before initiating external workloads."
+  "next_action": "Verify Render quota and safe secret configuration; only use free standard CI and avoid additional billable artifact storage."
 }
