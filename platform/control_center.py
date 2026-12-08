@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from pathlib import Path
 from billing import database, operator
 from revenue import aggregate
+from hunter_capabilities import capability_status
 
 router=APIRouter(prefix="/control")
 
@@ -31,6 +32,11 @@ def record_cost(body:Cost,authorization:str|None=Header(default=None)):
             if row is None or any(row[k]!=v for k,v in body.model_dump().items()):
                 raise HTTPException(409,"Cost entry already exists with different identity or values")
         return row
+
+@router.get("/hunter/capabilities")
+def hunter_catalog(authorization:str|None=Header(default=None)):
+    operator(authorization)
+    return capability_status()
 
 @router.get("/snapshot")
 def snapshot(authorization:str|None=Header(default=None)):
