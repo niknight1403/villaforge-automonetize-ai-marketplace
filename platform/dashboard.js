@@ -22,6 +22,7 @@ async function refresh(){
     items("alerts",d.alerts.length?d.alerts.map(x=>x.code+": "+number(x.count)):["Keine aktuellen Warnungen"]);
     items("costs",d.costs.map(x=>x.category+": "+money(x.cents)));
     el("data").hidden=false;el("status").textContent="Verbunden";
+    try{const h=await fetch("/control/hunter/capabilities",{headers:{Authorization:"Bearer "+token},cache:"no-store",signal:AbortSignal.timeout(7000)});if(!h.ok)throw Error();const c=await h.json();if(current===generation)el("hunter").textContent="Hunter-Katalog: "+c.status+" · "+c.route_count+" Routen (Metadaten)";}catch{if(current===generation)el("hunter").textContent="Hunter-Katalog: nicht erreichbar";}
   }catch(e){if(current!==generation)return;el("data").hidden=true;el("status").textContent="Abfrage fehlgeschlagen: "+e.message;}
   finally{if(current===generation&&token)timer=setTimeout(refresh,15000);}
 }
