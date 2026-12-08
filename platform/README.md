@@ -195,3 +195,6 @@ database. No claim of production readiness or real model inference follows
 from this deterministic blueprint staging test. Check workspace usage and
 spend limits before enabling a Free instance; the Free compute plan does
 not by itself rule out bandwidth/build overages.
+
+## Optionaler Free Route Hunter Katalog
+Die Operator-API liest über `GET /control/hunter/capabilities` nach Authentifizierung die kostenlose Katalogrevision (5-Minuten-Cache). `FREE_ROUTE_HUNTER_BASE_URL` und `FREE_ROUTE_HUNTER_API_KEY` nur serverseitig setzen. Das Dashboard aktualisiert den Status automatisch. Keine Kundendaten, keine Inferenz, keine Installation von Plugins und keine Änderung an Billing oder Release-Gates. Katalogmetadaten sind kein Ausführungsnachweis.
