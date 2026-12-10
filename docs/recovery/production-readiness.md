@@ -29,3 +29,12 @@ Zunächst vorhandene isolierte Neon-Datenbank und Render-Ziel inklusive Kostenli
 - GitHub-Repository öffentlich; Schreib- und Administratorrechte bestätigt. Keine offenen PRs zum Zeitpunkt der Bestandsaufnahme.
 - Die vorherigen Angaben über fehlenden Connector-Zugriff sind damit historisch. Release-Liste und vollständige Branch-Kompatibilität bleiben unverifiziert.
 - Phase 0 Dokumentation zur Prüfung bereit, keine Produktionsfreigabe. Keine neuen Tests, kostenpflichtigen Ressourcen oder Live-Zahlungen ausgelöst.
+
+## Aktualisierung 2026-12-11
+
+- Repository identity confirmed by exact commit `48860d57e1321a410cf2b1e92af3a9df556a52dd` (central free capability catalog integration).
+- [Legacy CI 48107444486](https://github.com/niknight1403/villaforge-automonetize-ai-marketplace/actions/runs/48107444486): test and Docker build/HTTP health passed; deploy job 147623558084 deliberately exits 1 because production deployment is not configured. Do not retry unchanged or weaken this gate.
+- Branch comparison against main: `feature/automonetize-render-staging` is 0 ahead / 2 behind; staging implementation already integrated. Recovery branch is divergent (7 ahead / 1 behind before this update), documentation-only; no merge claimed.
+- Render Villaforge inventory: five existing web services, none dedicated to AutoMonetizeSuite. Free usage and spend headroom remain unverified. No provisioning or credentials transfer performed.
+- The documented staging entrypoint is `uvicorn staging:app --host 0.0.0.0 --port 8000`, Docker context `platform`, `AMS_RENDER_STAGING=1`, isolated `DATABASE_URL`, separate `CONTROL_TOKEN`; `/live` is process-only and `/health` is authenticated. Never deploy the general operator API as a public staging substitute.
+- Remaining acceptance: verify budget headroom and secure credential provisioning, run the authenticated staged Villa workflow and independently clone its artifact twice. This deterministic staging check is not production or live inference acceptance. No new test execution or release claimed.
