@@ -1,0 +1,76 @@
+name: External staging acceptance
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Enter STAGING-ONLY to approve two deterministic test jobs
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: approved-external-staging
+  cancel-in-progress: false
+jobs:
+  accept:
+    if: github.ref == 'refs/heads/main'
+    environment: isolated-staging
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Require explicit operator approval
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+          ENABLED: ${{ vars.AMS_STAGING_ACCEPT }}
+        run: |
+          set -euo pipefail
+          test "$CONFIRM" = STAGING-ONLY
+          test "$ENABLED" = 1
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install existing pinned dependencies
+        run: pip install -r platform/requirements.txt
+      - name: Execute two real HTTPS staging jobs
+        env:
+          AMS_STAGING_ACCEPT: "1"
+          AMS_STAGING_URL: ${{ vars.AMS_STAGING_URL }}
+          AMS_STAGING_TOKEN: ${{ secrets.AMS_STAGING_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/staging-evidence"
+          python platform/smoke_staging.py > "$RUNNER_TEMP/staging-evidence/acceptance.json"
+          python - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"]) / "staging-evidence"
+          e = json.loads((root / "acceptance.json").read_text())
+          jobs = e["jobs"]
+          if not (e["result"] == "PASS"
+                  and e["scope"] == "remote HTTPS deterministic staging only"
+                  and len(jobs) == 2 and len({j["job_id"] for j in jobs}) == 2
+                  and all(re.fullmatch(r"[a-f0-9]{40}", j["git_sha"])
+                          and re.fullmatch(r"[a-f0-9]{64}", j["bundle_sha256"])
+                          and j["events"] == ["queued", "planned", "built", "verified"]
+                          for j in jobs)):
+              raise SystemExit("External staging evidence invalid")
+          (root / "runner.json").write_text(json.dumps({
+              "runner_sha": os.environ["GITHUB_SHA"],
+              "run_id": os.environ["GITHUB_RUN_ID"],
+              "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+              "production_approved": False,
+              "external_llm_verified": False,
+              "external_billing_verified": False,
+              "deployed_commit_verified": False
+          }, indent=2) + "\n")
+          print("EXTERNAL_STAGING_WORKFLOW_GATE=PASS")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: external-staging-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/staging-evidence/
+          if-no-files-found: error
+          retention-days: 7
