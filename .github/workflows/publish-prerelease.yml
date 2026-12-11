@@ -1,5 +1,11 @@
 name: Publish verified prerelease
 on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/publish-prerelease.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-prerelease.yml']
   workflow_dispatch:
     inputs:
       run_id:
@@ -14,11 +20,35 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: verified-prerelease-${{ inputs.run_id }}
+  group: verified-prerelease-${{ inputs.run_id || '48681069443' }}
   cancel-in-progress: false
 jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate workflow shell and Python syntax
+        run: |
+          python -m pip install PyYAML==6.0.2
+          python - <<'PY'
+          import ast, re, subprocess, yaml
+          from pathlib import Path
+          workflow = yaml.safe_load(Path('.github/workflows/publish-prerelease.yml').read_text())
+          for step in workflow['jobs']['publish']['steps']:
+              script = step['run']
+              subprocess.run(['bash', '-n'], input=script, text=True, check=True)
+              for snippet in re.findall(r"python - <<'PY'\n(.*?)\nPY(?:\n|$)", script, re.S):
+                  ast.parse(snippet)
+          print('PUBLISH_WORKFLOW_SYNTAX=PASS')
+          PY
   publish:
-    if: github.ref == 'refs/heads/main'
+    needs: validate
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -26,8 +56,8 @@ jobs:
       actions: read
     env:
       GH_TOKEN: ${{ github.token }}
-      RUN_ID: ${{ inputs.run_id }}
-      SOURCE_SHA: ${{ inputs.source_sha }}
+      RUN_ID: ${{ inputs.run_id || '48681069443' }}
+      SOURCE_SHA: ${{ inputs.source_sha || '67e314ac16c7567d93197dd592c1bf140ec94f1e' }}
     steps:
       - name: Validate trusted run and source identity
         shell: bash
