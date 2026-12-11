@@ -198,3 +198,23 @@ not by itself rule out bandwidth/build overages.
 
 ## Optionaler Free Route Hunter Katalog
 Die Operator-API liest über `GET /control/hunter/capabilities` nach Authentifizierung die kostenlose Katalogrevision (5-Minuten-Cache). `FREE_ROUTE_HUNTER_BASE_URL` und `FREE_ROUTE_HUNTER_API_KEY` nur serverseitig setzen. Das Dashboard aktualisiert den Status automatisch. Keine Kundendaten, keine Inferenz, keine Installation von Plugins und keine Änderung an Billing oder Release-Gates. Katalogmetadaten sind kein Ausführungsnachweis.
+
+
+### External HTTPS staging acceptance via GitHub Actions
+
+The manually dispatched **External staging acceptance** workflow is intended
+for an independently approved isolated staging deployment only. Before
+dispatch, verify the host and available free usage/spend limits. Configure the
+GitHub environment `isolated-staging` with main-only deployment restrictions
+and required reviewer protection where supported. Set its variables
+`AMS_STAGING_ACCEPT=1` and `AMS_STAGING_URL` to the dedicated HTTPS origin
+(no path), and its secret `AMS_STAGING_TOKEN` to the independently generated
+staging control token. Never add the token to source, logs, PRs or chat.
+Dispatch from main with confirmation `STAGING-ONLY`. The workflow runs two
+independent deterministic jobs, validates their returned Git bundles and
+uploads bounded JSON evidence for seven days. It does not create hosting,
+enable billing, use external LLMs, or delete the resulting test jobs.
+Disable AMS_STAGING_ACCEPT after the approved test. No scheduled polling.
+The evidence identifies the runner commit, not the deployed server commit;
+verify server deployment identity separately before claiming release-specific
+acceptance. This is not a production or payment acceptance gate.
