@@ -1,0 +1,162 @@
+name: Publish verified prerelease
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/publish-prerelease.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-prerelease.yml']
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful main platform CI run ID
+        required: true
+        type: string
+      source_sha:
+        description: Exact tested main commit SHA
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: verified-prerelease-${{ inputs.run_id || '48681069443' }}
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate workflow shell and Python syntax
+        run: |
+          python -m pip install PyYAML==6.0.2
+          python - <<'PY'
+          import ast, re, subprocess, yaml
+          from pathlib import Path
+          workflow = yaml.safe_load(Path('.github/workflows/publish-prerelease.yml').read_text())
+          for step in workflow['jobs']['publish']['steps']:
+              script = step['run']
+              subprocess.run(['bash', '-n'], input=script, text=True, check=True)
+              for snippet in re.findall(r"python - <<'PY'\n(.*?)\nPY(?:\n|$)", script, re.S):
+                  ast.parse(snippet)
+          print('PUBLISH_WORKFLOW_SYNTAX=PASS')
+          PY
+  publish:
+    needs: validate
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ inputs.run_id || '48681069443' }}
+      SOURCE_SHA: ${{ inputs.source_sha || '67e314ac16c7567d93197dd592c1bf140ec94f1e' }}
+    steps:
+      - name: Validate trusted run and source identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          [[ "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > "$RUNNER_TEMP/run.json"
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          r = json.loads((Path(os.environ["RUNNER_TEMP"]) / "run.json").read_text())
+          checks = (r["head_sha"] == os.environ["SOURCE_SHA"],
+                    r["head_branch"] == "main", r["event"] == "push",
+                    r["status"] == "completed", r["conclusion"] == "success",
+                    r["path"] == ".github/workflows/automonetize-phase1.yml",
+                    r["head_repository"]["full_name"] == os.environ["GITHUB_REPOSITORY"])
+          if not all(checks):
+              raise SystemExit("Not a successful trusted main platform run")
+          with open(os.environ["GITHUB_ENV"], "a") as out:
+              print("RUN_ATTEMPT=" + str(int(r["run_attempt"])), file=out)
+          PY
+      - name: Retrieve and verify exact candidate evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/candidate"
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name "release-candidate-$SOURCE_SHA-$RUN_ATTEMPT" \
+            --dir "$RUNNER_TEMP/candidate"
+          python - <<'PY'
+          import hashlib, json, os, re, zipfile
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"]) / "candidate"
+          c = json.loads((root / "release-candidate.json").read_text())
+          sha, run, attempt = (os.environ[k] for k in ("SOURCE_SHA", "RUN_ID", "RUN_ATTEMPT"))
+          jobs = {"integration", "kubernetes", "monitoring-browser", "database-recovery",
+                  "security-audit", "security-arm64"}
+          version = c["version"]
+          base = version["base"]
+          if not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", base):
+              raise SystemExit("Invalid base version")
+          tag = f"v{base}-rc.{run}.{attempt}.g{sha}"
+          if not (c["schema"] == 3 and c["kind"] == "ci-release-candidate-evidence"
+                  and c["tested_sha"] == c["source_head"] == sha and c["event"] == "push"
+                  and str(c["run_id"]) == run and str(c["run_attempt"]) == attempt
+                  and version["channel"] == "rc" and version["candidate"] == tag[1:]
+                  and set(c["jobs"]) == jobs and set(c["jobs"].values()) == {"success"}
+                  and c["production_approved"] is False
+                  and c["production_cluster_verified"] is False
+                  and c["external_stripe_verified"] is False):
+              raise SystemExit("Candidate identity or acceptance scope mismatch")
+          expected = {"control.cdx.json", "villa.cdx.json", "control.image-archive.sha256",
+                      "villa.image-archive.sha256", "architecture.txt"}
+          for arch in ("amd64", "arm64"):
+              folder = root / arch
+              if {p.name for p in folder.iterdir()} != expected | {"SHA256SUMS"}:
+                  raise SystemExit("Unexpected evidence files")
+              entries = {}
+              for line in (folder / "SHA256SUMS").read_text().splitlines():
+                  match = re.fullmatch(r"([0-9a-f]{64})  ([a-z0-9.\-]+)", line)
+                  if not match or match[2] not in expected or match[2] in entries:
+                      raise SystemExit("Invalid checksum manifest")
+                  entries[match[2]] = match[1]
+              if set(entries) != expected:
+                  raise SystemExit("Missing checksums")
+              for name, digest in entries.items():
+                  p = folder / name
+                  if not p.is_file() or p.is_symlink() or hashlib.sha256(p.read_bytes()).hexdigest() != digest:
+                      raise SystemExit("Evidence checksum mismatch")
+              if (folder / "architecture.txt").read_text().strip() != arch:
+                  raise SystemExit("Architecture mismatch")
+              for image in ("control", "villa"):
+                  declared = c["images"][arch][image]
+                  if (declared["sbom_sha256"] != entries[image + ".cdx.json"]
+                      or declared["archive_sha256"] != (folder / (image + ".image-archive.sha256")).read_text().strip()):
+                      raise SystemExit("Candidate image metadata mismatch")
+          if {p.name for p in root.iterdir()} != {"amd64", "arm64", "release-candidate.json"}:
+              raise SystemExit("Unexpected candidate contents")
+          archive = Path(os.environ["RUNNER_TEMP"]) / "release-evidence.zip"
+          with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as z:
+              for p in sorted(root.rglob("*")):
+                  if p.is_file() and not p.is_symlink():
+                      z.write(p, p.relative_to(root))
+          with open(os.environ["GITHUB_ENV"], "a") as out:
+              print("RELEASE_TAG=" + tag, file=out)
+          PY
+      - name: Publish non-production prerelease
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Refuse to overwrite any existing release or tag.
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite." >&2
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$RELEASE_TAG" > "$RUNNER_TEMP/tag-refs.json"
+          jq -e --arg ref "refs/tags/$RELEASE_TAG" 'all(.[]; .ref != $ref)' "$RUNNER_TEMP/tag-refs.json" >/dev/null
+          gh release create "$RELEASE_TAG" "$RUNNER_TEMP/release-evidence.zip" \
+            --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --prerelease --latest=false \
+            --title "AutoMonetizeSuite $RELEASE_TAG" \
+            --notes "Verified CI candidate for commit $SOURCE_SHA, Actions run $RUN_ID attempt $RUN_ATTEMPT. Evidence and source only; not a production deployment, production signature, APK, or verified external live acceptance. Production and live billing remain blocked."
