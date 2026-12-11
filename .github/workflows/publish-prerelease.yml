@@ -124,6 +124,8 @@ jobs:
             echo "Release already exists; refusing to overwrite." >&2
             exit 1
           fi
+          gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$RELEASE_TAG" > "$RUNNER_TEMP/tag-refs.json"
+          jq -e --arg ref "refs/tags/$RELEASE_TAG" 'all(.[]; .ref != $ref)' "$RUNNER_TEMP/tag-refs.json" >/dev/null
           gh release create "$RELEASE_TAG" "$RUNNER_TEMP/release-evidence.zip" \
             --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --prerelease --latest=false \
             --title "AutoMonetizeSuite $RELEASE_TAG" \
