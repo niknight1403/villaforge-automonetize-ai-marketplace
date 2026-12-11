@@ -230,3 +230,22 @@ def test_on_demand_staging_isolation(monkeypatch, tmp_path):
             assert response.status_code == 200
             assert response.json() == {"job_id": a, "advanced": True, "state": expected}
         verify_artifact(a)
+
+
+def test_dual_staging_acceptance_runner(monkeypatch):
+    from smoke_staging import accept
+    from staging import app as staging_app
+    initialize()
+    token = secrets.token_hex(32)
+    monkeypatch.setenv("CONTROL_TOKEN", token)
+    monkeypatch.setenv("AMS_RENDER_STAGING", "1")
+    monkeypatch.setenv("SWARM_PLANNER_MODE", "blueprint")
+    for key in ("STRIPE_SECRET_KEY", "APPROVED_LLM_KEY", "BILLING_TEST_ENABLED",
+                "GATEWAY_ENABLED", "GATEWAY_TEST_ENTITLEMENTS", "GATEWAY_TEST_PAYG"):
+        monkeypatch.delenv(key, raising=False)
+    with TestClient(staging_app) as client:
+        evidence = accept(client, token)
+    assert evidence["result"] == "PASS"
+    assert len(evidence["jobs"]) == 2
+    assert len({job["job_id"] for job in evidence["jobs"]}) == 2
+    assert all(len(job["bundle_sha256"]) == 64 for job in evidence["jobs"])
