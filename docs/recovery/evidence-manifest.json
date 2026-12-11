@@ -1,0 +1,95 @@
+{
+  "schema_version": 1,
+  "source_commit": "0a9668209cbd07ca61dddb4fe687f07134dc499c",
+  "evidence": [
+    {
+      "id": "platform-ci",
+      "type": "github_actions_historical",
+      "url": "https://github.com/niknight1403/villaforge-automonetize-ai-marketplace/actions/runs/47578537461",
+      "result": "7 jobs succeeded; integration job reported 82 passed and 2 warnings",
+      "scope": "Same source commit, CI environment; not external production acceptance"
+    },
+    {
+      "id": "legacy-ci",
+      "type": "github_actions_historical",
+      "url": "https://github.com/niknight1403/villaforge-automonetize-ai-marketplace/actions/runs/47578537395",
+      "result": "failed: deploy job intentionally exits nonzero; test and build jobs succeeded",
+      "scope": "Main production deployment gate remains open"
+    },
+    {
+      "id": "local-legacy",
+      "type": "local_test",
+      "command": "npm test",
+      "result": "2 passed, 0 failed",
+      "scope": "Legacy root tests only"
+    },
+    {
+      "id": "local-release-tests",
+      "type": "local_test",
+      "command": "cd platform && python -m pytest -q test_release_evidence.py test_production_preflight.py test_release_version.py test_protected_release.py test_stripe_acceptance.py test_protected_control.py",
+      "result": "51 passed",
+      "scope": "Python 3.13 virtual environment; includes local fixtures, not live Stripe or deployment verification"
+    },
+    {
+      "id": "local-version",
+      "type": "local_test",
+      "command": "cd platform && python release_version.py --check",
+      "result": "PLATFORM_VERSION_GATE=PASS 0.1.0",
+      "scope": "Version alignment only"
+    },
+    {
+      "id": "local-container",
+      "type": "environment_check",
+      "result": "Docker daemon unavailable; container, PostgreSQL and Kubernetes acceptance not rerun locally",
+      "scope": "Workspace only"
+    },
+    {
+      "id": "phase0-refresh-ci",
+      "type": "github_actions_readback",
+      "observed_at": "2026-12-08",
+      "source_commit": "0a9668209cbd07ca61dddb4fe687f07134dc499c",
+      "runs": [
+        {
+          "id": 47578537461,
+          "result": "success",
+          "jobs": 7
+        },
+        {
+          "id": 47578537395,
+          "result": "failure"
+        },
+        {
+          "id": 47578537582,
+          "result": "success"
+        }
+      ],
+      "scope": "Existing runs; no new tests executed"
+    },
+    {
+      "id": "phase0-neon",
+      "type": "live_read_only_sql",
+      "observed_at": "2026-12-08",
+      "project": "spring-fire-16994662",
+      "database": "automonetize",
+      "result": {
+        "postgres": "16.16",
+        "public_tables": 13,
+        "villa_jobs": 0
+      },
+      "scope": "Database connectivity and counts only"
+    },
+    {
+      "id": "phase0-render",
+      "type": "connector_inventory",
+      "observed_at": "2026-12-08",
+      "workspace": "tea-dbajn6fbtjjs73feg2sg",
+      "result": "Four unrelated services; no AutoMonetize staging service"
+    },
+    {
+      "id": "phase0-recovery-diff",
+      "type": "github_compare",
+      "result": "Recovery branch ahead 1, behind 0; six added docs before refresh",
+      "scope": "No runtime changes"
+    }
+  ]
+}

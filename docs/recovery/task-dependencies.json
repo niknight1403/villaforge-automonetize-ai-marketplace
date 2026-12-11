@@ -1,0 +1,101 @@
+{
+  "schema_version": 1,
+  "source_commit": "0a9668209cbd07ca61dddb4fe687f07134dc499c",
+  "note": "Dependencies describe acceptance order, not proof that a phase is complete. Work that does not touch a blocked external resource may proceed independently. Phase 0 documentation review is pending. No new paid resources authorized.",
+  "phases": [
+    {
+      "id": 0,
+      "depends_on": []
+    },
+    {
+      "id": 1,
+      "depends_on": [
+        0
+      ]
+    },
+    {
+      "id": 2,
+      "depends_on": [
+        0,
+        1
+      ]
+    },
+    {
+      "id": 3,
+      "depends_on": [
+        0,
+        1
+      ]
+    },
+    {
+      "id": 4,
+      "depends_on": [
+        1,
+        2,
+        3,
+        10
+      ]
+    },
+    {
+      "id": 5,
+      "depends_on": [
+        1,
+        10
+      ]
+    },
+    {
+      "id": 6,
+      "depends_on": [
+        1,
+        4
+      ]
+    },
+    {
+      "id": 7,
+      "depends_on": [
+        4,
+        5,
+        10
+      ]
+    },
+    {
+      "id": 8,
+      "depends_on": [
+        2,
+        4,
+        5,
+        7
+      ]
+    },
+    {
+      "id": 9,
+      "depends_on": [
+        1,
+        8,
+        10
+      ]
+    },
+    {
+      "id": 10,
+      "depends_on": [
+        0
+      ]
+    },
+    {
+      "id": 11,
+      "depends_on": [
+        1,
+        10
+      ]
+    },
+    {
+      "id": 12,
+      "depends_on": [
+        1,
+        2,
+        10,
+        11
+      ]
+    }
+  ]
+}
