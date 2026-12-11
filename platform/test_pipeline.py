@@ -249,3 +249,61 @@ def test_dual_staging_acceptance_runner(monkeypatch):
     assert len(evidence["jobs"]) == 2
     assert len({job["job_id"] for job in evidence["jobs"]}) == 2
     assert all(len(job["bundle_sha256"]) == 64 for job in evidence["jobs"])
+
+
+def test_dual_staging_over_real_loopback_http():
+    """Exercise the restricted API through a real TCP server, not ASGI TestClient."""
+    import socket
+    import sys
+    import time
+    from pathlib import Path
+    import httpx
+    from smoke_staging import accept
+
+    initialize()
+    token = secrets.token_hex(32)
+    env = dict(os.environ, CONTROL_TOKEN=token, AMS_RENDER_STAGING="1",
+               SWARM_PLANNER_MODE="blueprint")
+    for key in ("STRIPE_SECRET_KEY", "APPROVED_LLM_KEY", "BILLING_TEST_ENABLED",
+                "GATEWAY_ENABLED", "GATEWAY_TEST_ENTITLEMENTS", "GATEWAY_TEST_PAYG"):
+        env.pop(key, None)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    process = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "staging:app", "--host", "127.0.0.1",
+         "--port", str(port)], cwd=Path(__file__).resolve().parent, env=env,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        with httpx.Client(base_url=f"http://127.0.0.1:{port}",
+                          timeout=httpx.Timeout(30, connect=1),
+                          follow_redirects=False, trust_env=False) as client:
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                if process.poll() is not None:
+                    raise RuntimeError("Restricted staging server exited before readiness")
+                try:
+                    if client.get("/live").json() == {"status": "ok"}:
+                        break
+                except (httpx.HTTPError, ValueError):
+                    pass
+                time.sleep(0.2)
+            else:
+                raise RuntimeError("Restricted staging server readiness timed out")
+            evidence = accept(client, token)
+            assert evidence["result"] == "PASS"
+            assert len({job["job_id"] for job in evidence["jobs"]}) == 2
+            assert process.poll() is None
+            for job in evidence["jobs"]:
+                response = client.get("/villas/" + job["job_id"],
+                                      headers={"Authorization": "Bearer " + token})
+                assert response.status_code == 200
+                assert response.json()["git_sha"] == job["git_sha"]
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=10)

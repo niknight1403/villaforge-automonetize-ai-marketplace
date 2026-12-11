@@ -110,7 +110,7 @@ def accept(client, token):
                              "bundle_sha256": hashlib.sha256(data).hexdigest(),
                              "events": [e["state"] for e in events]})
     require(len({item["job_id"] for item in evidence}) == 2, "Jobs are not independent")
-    return {"scope": "remote deterministic staging only", "result": "PASS", "jobs": evidence}
+    return {"scope": "deterministic staging workflow", "result": "PASS", "jobs": evidence}
 
 
 def main():
@@ -118,7 +118,9 @@ def main():
         url, token = configuration()
         with httpx.Client(base_url=url, timeout=httpx.Timeout(30, connect=10),
                           follow_redirects=False, trust_env=False) as client:
-            print(json.dumps(accept(client, token), indent=2))
+            evidence = accept(client, token)
+            evidence["scope"] = "remote HTTPS deterministic staging only"
+            print(json.dumps(evidence, indent=2))
     except Exception as exc:
         # Never print potentially sensitive request details or child process output.
         print("STAGING_ACCEPTANCE_FAILED: " + type(exc).__name__)
