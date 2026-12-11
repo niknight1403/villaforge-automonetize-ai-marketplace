@@ -199,12 +199,34 @@ def test_on_demand_staging_isolation(monkeypatch, tmp_path):
             assert client.get(f"/villas/{a}", headers=token).json()["state"] == "queued"
         assert client.post(f"/villas/{b}/advance", headers=token).json()["advanced"] is False
         assert client.get(f"/villas/{b}/artifact").status_code == 401
-        bundle = tmp_path / "staging.bundle"
-        result = client.get(f"/villas/{b}/artifact", headers=token)
-        assert result.status_code == 200
-        bundle.write_bytes(result.content)
-        subprocess.run(["git", "clone", str(bundle), str(tmp_path / "staging-clone")], check=True)
+        assert client.get(f"/villas/{a}/artifact", headers=token).status_code == 409
+        def verify_artifact(job_id):
+            state = client.get(f"/villas/{job_id}", headers=token)
+            assert state.status_code == 200
+            assert state.json()["state"] == "verified"
+            expected_sha = state.json()["git_sha"]
+            assert len(expected_sha) == 40
+            result = client.get(f"/villas/{job_id}/artifact", headers=token)
+            assert result.status_code == 200
+            bundle = tmp_path / f"{job_id}.bundle"
+            bundle.write_bytes(result.content)
+            clone = tmp_path / f"clone-{job_id}"
+            subprocess.run(["git", "clone", str(bundle), str(clone)], check=True)
+            actual_sha = subprocess.check_output(
+                ["git", "-C", str(clone), "rev-parse", "HEAD"], text=True
+            ).strip()
+            assert actual_sha == expected_sha
+            assert (clone / "service.py").is_file()
+            events = client.get(f"/villas/{job_id}/events", headers=token)
+            assert events.status_code == 200
+            assert [x["state"] for x in events.json()] == [
+                "queued", "planned", "built", "verified"]
+            replay = client.post(f"/villas/{job_id}/advance", headers=token)
+            assert replay.status_code == 200
+            assert replay.json() == {"job_id": job_id, "advanced": False, "state": "verified"}
+        verify_artifact(b)
         for expected in ("planned", "built", "verified"):
-            assert client.post(f"/villas/{a}/advance", headers=token).json()["state"] == expected
-        assert [x["state"] for x in client.get(f"/villas/{b}/events", headers=token).json()] == [
-            "queued", "planned", "built", "verified"]
+            response = client.post(f"/villas/{a}/advance", headers=token)
+            assert response.status_code == 200
+            assert response.json() == {"job_id": a, "advanced": True, "state": expected}
+        verify_artifact(a)
